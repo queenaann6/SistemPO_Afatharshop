@@ -332,15 +332,14 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
                           disabled={!available}
                           onClick={() => handleSelectSize(size)}
                           title={!available ? `Ukuran ${size} tidak tersedia untuk model ${selectedModel}` : size}
-                          className={`text-xs px-3 py-1.5 rounded-lg border transition flex items-center gap-1 ${
+                          className={`text-xs px-3 py-1.5 rounded-lg border transition ${
                             !available
-                              ? 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed opacity-55 line-through'
+                              ? 'bg-stone-100 text-stone-400 border-dashed border-stone-200 cursor-not-allowed opacity-50'
                               : isSelected
                                 ? 'bg-[#6B1416] text-white border-[#6B1416] font-medium cursor-pointer'
                                 : 'bg-white text-stone-700 border-stone-200 hover:border-stone-400 cursor-pointer'
                           }`}
                         >
-                          {!available && <span className="text-[10px]" aria-hidden="true">🔒</span>}
                           <span>{size}</span>
                         </button>
                       );
@@ -368,7 +367,7 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
                           title={!available ? `Warna ${color} tidak tersedia untuk pilihan ini` : color}
                           className={`text-xs px-3 py-1.5 rounded-lg border transition ${
                             !available
-                              ? 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed opacity-50 line-through'
+                              ? 'bg-stone-100 text-stone-400 border-dashed border-stone-200 cursor-not-allowed opacity-50'
                               : isSelected
                                 ? 'bg-[#6B1416] text-white border-[#6B1416] font-medium cursor-pointer'
                                 : 'bg-white text-stone-700 border-stone-200 hover:border-stone-400 cursor-pointer'

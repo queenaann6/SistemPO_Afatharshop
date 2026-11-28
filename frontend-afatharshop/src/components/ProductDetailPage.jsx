@@ -576,7 +576,7 @@ export default function ProductDetailPage({
                         title={!available ? `Model ${m.name} tidak tersedia` : m.name}
                         className={`text-xs px-3.5 py-2 rounded-lg border transition font-medium text-left ${
                           !available
-                            ? 'bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed opacity-55 line-through'
+                            ? 'bg-stone-100 border-dashed border-stone-200 text-stone-400 cursor-not-allowed opacity-50'
                             : isSelected
                               ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs cursor-pointer'
                               : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400 cursor-pointer'
@@ -591,16 +591,9 @@ export default function ProductDetailPage({
 
               {/* Ukuran (Size) - Terkunci otomatis jika tidak tersedia untuk model terpilih */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="text-xs font-bold text-stone-800">
-                    UKURAN (SIZE) : <span className="font-normal text-stone-600">{selectedSize}</span>
-                  </label>
-                  {availableSizesForSelectedModel.length < sizeOptions.length && (
-                    <span className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md font-medium">
-                      Tersedia untuk {selectedModel}: {availableSizesForSelectedModel.join(', ')}
-                    </span>
-                  )}
-                </div>
+                <label className="text-xs font-bold text-stone-800">
+                  UKURAN (SIZE) : <span className="font-normal text-stone-600">{selectedSize}</span>
+                </label>
                 <div className="flex flex-wrap gap-2">
                   {sizeOptions.map((s) => {
                     const available = isSizeAvailable(s);
@@ -616,15 +609,14 @@ export default function ProductDetailPage({
                             ? `Ukuran ${s} tidak tersedia untuk model ${selectedModel}`
                             : `Pilih ukuran ${s}`
                         }
-                        className={`text-xs min-w-[2.75rem] px-3 h-9 rounded-lg border flex items-center justify-center gap-1 transition font-bold ${
+                        className={`text-xs min-w-[2.75rem] px-3 h-9 rounded-lg border flex items-center justify-center transition font-bold ${
                           !available
-                            ? 'bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed opacity-55 line-through'
+                            ? 'bg-stone-100 border-dashed border-stone-200 text-stone-400 cursor-not-allowed opacity-50'
                             : isSelected
                               ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs cursor-pointer'
                               : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400 cursor-pointer'
                         }`}
                       >
-                        {!available && <span className="text-[10px]" aria-hidden="true">🔒</span>}
                         <span>{s}</span>
                       </button>
                     );
@@ -654,7 +646,7 @@ export default function ProductDetailPage({
                         }
                         className={`text-xs px-3 py-1.5 rounded-lg border flex items-center gap-2 transition font-medium ${
                           !available
-                            ? 'bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed opacity-50 line-through'
+                            ? 'bg-stone-100 border-dashed border-stone-200 text-stone-400 cursor-not-allowed opacity-50'
                             : isSelected
                               ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs cursor-pointer'
                               : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400 cursor-pointer'
