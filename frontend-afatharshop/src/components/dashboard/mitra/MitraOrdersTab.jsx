@@ -26,6 +26,36 @@ export default function MitraOrdersTab({
   // Gunakan pesanan aktual mitra (customOrders)
   const combinedOrders = useMemo(() => customOrders || [], [customOrders]);
 
+  // Pulihkan detail pesanan yang sedang dibuka setelah halaman di-refresh
+  useEffect(() => {
+    if (typeof window === 'undefined' || selectedOrder || !combinedOrders.length) return;
+    const savedOrderKey = localStorage.getItem('afathar_mitra_selected_order_no');
+    if (!savedOrderKey) return;
+    const matched = combinedOrders.find(
+      (o) =>
+        o.orderNo === savedOrderKey ||
+        String(o.id) === String(savedOrderKey) ||
+        String(o.backendId ?? '') === String(savedOrderKey)
+    );
+    if (matched) {
+      setSelectedOrder(matched);
+    }
+  }, [combinedOrders, selectedOrder]);
+
+  const handleSelectOrder = (ord) => {
+    setSelectedOrder(ord);
+    if (typeof window !== 'undefined' && ord) {
+      localStorage.setItem('afathar_mitra_selected_order_no', String(ord.orderNo || ord.id || ''));
+    }
+  };
+
+  const handleBackFromDetail = () => {
+    setSelectedOrder(null);
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('afathar_mitra_selected_order_no');
+    }
+  };
+
   // Helper untuk menentukan apakah pesanan sudah Close PO
   const isOrderClosed = (ord) => {
     if (!ord) return false;
@@ -74,7 +104,7 @@ export default function MitraOrdersTab({
           isClosedPO,
           closeDate: liveOrder.closeDate
         }}
-        onBack={() => setSelectedOrder(null)}
+        onBack={handleBackFromDetail}
         onSelectTab={onSelectTab}
         onUploadPayment={onUploadPayment}
         onPayWithDeposit={onPayWithDeposit}
@@ -195,7 +225,7 @@ export default function MitraOrdersTab({
           return (
             <div
               key={ord.id}
-              onClick={() => setSelectedOrder(ord)}
+              onClick={() => handleSelectOrder(ord)}
               className="group rounded-2xl p-4 sm:p-5 border border-stone-200 hover:border-[#6B1416]/50 hover:shadow-md transition cursor-pointer space-y-3 bg-white"
             >
               {/* Top Row: Order No & Status Badge */}

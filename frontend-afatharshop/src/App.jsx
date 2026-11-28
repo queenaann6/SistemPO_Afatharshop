@@ -125,8 +125,23 @@ export default function App() {
   // Active Tab for Purchasing Dashboard
   const [purchasingInitialTab, setPurchasingInitialTab] = useState('dashboard');
 
-  // Selected Product for Detail Page
-  const [selectedProduct, setSelectedProduct] = useState(PRODUCTS[0]);
+  // Selected Product for Detail Page (persisted across refresh)
+  const [selectedProduct, setSelectedProduct] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const savedProduct = localStorage.getItem('afathar_selected_product');
+      if (savedProduct) {
+        try {
+          const parsed = JSON.parse(savedProduct);
+          if (parsed && typeof parsed === 'object' && (parsed.id || parsed.title)) {
+            return parsed;
+          }
+        } catch (e) {
+          console.warn('Gagal memulihkan selectedProduct dari localStorage:', e);
+        }
+      }
+    }
+    return PRODUCTS[0] || null;
+  });
 
   // Auth States with LocalStorage Persistence to make Refresh fully stable & consistent
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
@@ -210,8 +225,21 @@ export default function App() {
     [wishlistItems]
   );
 
-  // Selected items for Checkout Page
-  const [checkoutItems, setCheckoutItems] = useState([]);
+  // Selected items for Checkout Page (persisted across refresh)
+  const [checkoutItems, setCheckoutItems] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('afathar_checkout_items');
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return [];
+  });
 
   // Initial project orders — empty for real data testing
   const [initialMitraOrders] = useState([]);
@@ -637,6 +665,31 @@ export default function App() {
     }
   }, [mitraActiveTab]);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined' && selectedProduct && (selectedProduct.id || selectedProduct.backendId)) {
+      try {
+        localStorage.setItem('afathar_selected_product_id', String(selectedProduct.backendId ?? selectedProduct.id));
+        localStorage.setItem('afathar_selected_product', JSON.stringify(selectedProduct));
+      } catch (e) {
+        console.warn('Gagal menyimpan selectedProduct ke localStorage:', e);
+      }
+    }
+  }, [selectedProduct]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        if (Array.isArray(checkoutItems) && checkoutItems.length > 0) {
+          localStorage.setItem('afathar_checkout_items', JSON.stringify(checkoutItems));
+        } else {
+          localStorage.removeItem('afathar_checkout_items');
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [checkoutItems]);
+
   const productsRef = useRef(products);
   productsRef.current = products;
 
@@ -696,9 +749,20 @@ export default function App() {
         if (remoteProducts.length) {
           setProducts(remoteProducts);
           setPoProducts(projectProductsToCore(remoteProducts));
-          setSelectedProduct(
-            (prev) => remoteProducts.find((item) => item.id === prev?.id) || remoteProducts[0]
-          );
+          const savedProductId =
+            typeof window !== 'undefined' ? localStorage.getItem('afathar_selected_product_id') : null;
+          setSelectedProduct((prev) => {
+            const targetId = prev?.backendId ?? prev?.id ?? savedProductId;
+            if (targetId != null && targetId !== '') {
+              const matched = remoteProducts.find(
+                (item) =>
+                  String(item.id) === String(targetId) ||
+                  String(item.backendId ?? '') === String(targetId)
+              );
+              if (matched) return matched;
+            }
+            return remoteProducts[0];
+          });
         }
 
         const rawBrands = snapshot.brands || [];
@@ -1080,9 +1144,20 @@ export default function App() {
 
         setProducts(remoteProducts);
         setPoProducts(projectProductsToCore(remoteProducts));
-        setSelectedProduct(
-          (prev) => remoteProducts.find((item) => item.id === prev?.id) || remoteProducts[0]
-        );
+        const savedProductId =
+          typeof window !== 'undefined' ? localStorage.getItem('afathar_selected_product_id') : null;
+        setSelectedProduct((prev) => {
+          const targetId = prev?.backendId ?? prev?.id ?? savedProductId;
+          if (targetId != null && targetId !== '') {
+            const matched = remoteProducts.find(
+              (item) =>
+                String(item.id) === String(targetId) ||
+                String(item.backendId ?? '') === String(targetId)
+            );
+            if (matched) return matched;
+          }
+          return remoteProducts[0];
+        });
       })
       .catch(() => {});
 
@@ -1177,6 +1252,14 @@ export default function App() {
 
   const handleSelectProduct = (product) => {
     setSelectedProduct(product);
+    if (typeof window !== 'undefined' && product) {
+      try {
+        localStorage.setItem('afathar_selected_product_id', String(product.backendId ?? product.id ?? ''));
+        localStorage.setItem('afathar_selected_product', JSON.stringify(product));
+      } catch {
+        /* ignore */
+      }
+    }
     setCurrentPage('product_detail');
   };
 
@@ -1893,6 +1976,8 @@ export default function App() {
     if (typeof window !== 'undefined') {
       localStorage.setItem('afathar_is_logged_in', 'false');
       localStorage.removeItem('afathar_current_user');
+      localStorage.removeItem('afathar_checkout_items');
+      localStorage.removeItem('afathar_mitra_selected_order_no');
       localStorage.setItem('afathar_current_page', 'logout_success');
     }
   };
@@ -2103,17 +2188,25 @@ export default function App() {
 
         {/* VIEW 3: DEDICATED PRODUCT DETAIL PAGE */}
         {currentPage === 'product_detail' && (
-          <ProductDetailPage
-            product={selectedProduct}
-            onNavigateHome={handleNavigateHome}
-            onAddToCart={handleAddToCart}
-            onBuyNow={handleBuyNow}
-            isLoggedIn={isLoggedIn}
-            brands={poBrands}
-            mitraLevel={normalizeLevel(currentUser?.level || currentUser?.role)}
-            isWishlist={wishlistProductIds.includes(Number(selectedProduct?.id))}
-            onToggleWishlist={handleToggleWishlist}
-          />
+          selectedProduct ? (
+            <ProductDetailPage
+              product={selectedProduct}
+              onNavigateHome={handleNavigateHome}
+              onAddToCart={handleAddToCart}
+              onBuyNow={handleBuyNow}
+              isLoggedIn={isLoggedIn}
+              brands={poBrands}
+              mitraLevel={normalizeLevel(currentUser?.level || currentUser?.role)}
+              isWishlist={wishlistProductIds.includes(Number(selectedProduct?.id))}
+              onToggleWishlist={handleToggleWishlist}
+            />
+          ) : (
+            <div className="max-w-7xl mx-auto px-4 py-12">
+              <div className="bg-white rounded-2xl border border-orange-100/70 p-10 text-center text-xs text-stone-500">
+                Memuat detail produk...
+              </div>
+            </div>
+          )
         )}
 
         {/* VIEW 4: DEDICATED CART PAGE */}
