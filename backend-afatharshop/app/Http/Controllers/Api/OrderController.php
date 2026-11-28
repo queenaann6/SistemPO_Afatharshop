@@ -236,14 +236,28 @@ class OrderController extends Controller
 
                 // Resolusi varian dari product_id jika variant_id kosong atau invalid
                 if (empty($item['product_variant_id']) && !empty($item['product_id'])) {
-                    $vQuery = ProductVariant::where('product_id', $item['product_id']);
-                    if (!empty($item['model'])) $vQuery->where('model', $item['model']);
-                    if (!empty($item['size'])) $vQuery->where('size', $item['size']);
-                    if (!empty($item['color'])) $vQuery->where('color', $item['color']);
-                    $item['product_variant_id'] = $vQuery->value('id') ?? ProductVariant::where('product_id', $item['product_id'])->value('id');
-
-                    // Jika produk di database belum punya varian tersimpan, buat varian default otomatis
-                    if (empty($item['product_variant_id'])) {
+                    $hasVariants = ProductVariant::where('product_id', $item['product_id'])->exists();
+                    if ($hasVariants) {
+                        $vQuery = ProductVariant::where('product_id', $item['product_id'])
+                            ->where('is_active', true);
+                        if (!empty($item['model'])) {
+                            $vQuery->whereRaw('LOWER(TRIM(model)) = ?', [mb_strtolower(trim((string) $item['model']))]);
+                        }
+                        if (!empty($item['size'])) {
+                            $vQuery->whereRaw('LOWER(TRIM(size)) = ?', [mb_strtolower(trim((string) $item['size']))]);
+                        }
+                        if (!empty($item['color'])) {
+                            $vQuery->whereRaw('LOWER(TRIM(color)) = ?', [mb_strtolower(trim((string) $item['color']))]);
+                        }
+                        $item['product_variant_id'] = $vQuery->orderBy('id')->value('id');
+                        if (empty($item['product_variant_id']) && empty($item['model']) && empty($item['size']) && empty($item['color'])) {
+                            $item['product_variant_id'] = ProductVariant::where('product_id', $item['product_id'])
+                                ->where('is_active', true)
+                                ->orderBy('id')
+                                ->value('id');
+                        }
+                    } else {
+                        // Jika produk di database belum punya varian tersimpan, buat varian default otomatis
                         $prod = Product::find($item['product_id']);
                         if ($prod) {
                             $v = ProductVariant::create([
@@ -261,8 +275,8 @@ class OrderController extends Controller
                     }
                 }
 
-                // Fallback varian aktif jika sama sekali belum terpetakan
-                if (empty($item['product_variant_id'])) {
+                // Fallback varian aktif hanya jika tidak ada product_id dan product_variant_id sama sekali
+                if (empty($item['product_variant_id']) && empty($item['product_id'])) {
                     $item['product_variant_id'] = ProductVariant::whereHas('product', fn ($q) => $q->where('is_active', true))->value('id');
                 }
                 return $item;

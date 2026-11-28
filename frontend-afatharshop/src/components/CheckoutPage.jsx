@@ -219,6 +219,7 @@ export default function CheckoutPage({
             it.variantId ??
             it.variants?.find(
               (v) =>
+                (!it.selectedModel || String(v.model || '').toLowerCase() === String(it.selectedModel || '').toLowerCase()) &&
                 (!it.selectedColor || String(v.color || '').toLowerCase() === String(it.selectedColor || '').toLowerCase()) &&
                 (!it.selectedSize || String(v.size || '').toLowerCase() === String(it.selectedSize || '').toLowerCase())
             )?.id ??

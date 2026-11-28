@@ -1,4 +1,4 @@
-const RAW_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
+const RAW_BASE_URL = import.meta.env.VITE_API_URL || 'https://spo.asaindo.ac.id/api';
 const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
 const TOKEN_KEY = 'afathar_token';
 const DEFAULT_TIMEOUT = 8000;

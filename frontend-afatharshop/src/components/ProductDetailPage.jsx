@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronRightIcon,
   ClockIcon,
@@ -7,6 +7,8 @@ import {
 } from './Icons';
 import { brandDiscountNominalFor, feeNominalFor, num } from './dashboard/poCore';
 import { dpPercentFor } from '../utils/terminScheme';
+
+const normVal = (val) => String(val ?? '').trim().toLowerCase();
 
 export default function ProductDetailPage({
   product,
@@ -21,22 +23,195 @@ export default function ProductDetailPage({
 }) {
   if (!product) return null;
 
+  const activeVariants = useMemo(() => {
+    const raw = Array.isArray(product.variants) ? product.variants : [];
+    const active = raw.filter((v) => v?.isActive !== false && v?.is_active !== false);
+    return active.length ? active : raw;
+  }, [product]);
+
+  const hasVariants = activeVariants.length > 0;
+
+  const modelOptions = useMemo(() => {
+    if (Array.isArray(product.models) && product.models.length > 0) {
+      return product.models.map((m) => (typeof m === 'object' ? m : { name: String(m) }));
+    }
+    const seen = [];
+    activeVariants.forEach((v) => {
+      const m = String(v.model || '').trim();
+      if (m && !seen.some((x) => normVal(x.name) === normVal(m))) {
+        seen.push({ name: m });
+      }
+    });
+    return seen;
+  }, [product, activeVariants]);
+
+  const sizeOptions = useMemo(() => {
+    if (Array.isArray(product.sizes) && product.sizes.length > 0) {
+      return product.sizes.map((s) => String(s));
+    }
+    const seen = [];
+    activeVariants.forEach((v) => {
+      const s = String(v.size ?? '').trim();
+      if (s && !seen.some((x) => normVal(x) === normVal(s))) {
+        seen.push(s);
+      }
+    });
+    return seen.length ? seen : ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3L'];
+  }, [product, activeVariants]);
+
+  const colorOptions = useMemo(() => {
+    if (Array.isArray(product.colors) && product.colors.length > 0) {
+      return product.colors.map((c) => (typeof c === 'object' ? c : { name: String(c), hex: '#CBD5E1' }));
+    }
+    const seen = [];
+    activeVariants.forEach((v) => {
+      const c = String(v.color || '').trim();
+      if (c && !seen.some((x) => normVal(x.name) === normVal(c))) {
+        seen.push({ name: c, hex: '#CBD5E1' });
+      }
+    });
+    return seen;
+  }, [product, activeVariants]);
+
+  const firstVariant = activeVariants[0] || null;
+  const initialModel = firstVariant?.model || modelOptions[0]?.name || 'Standard';
+  const initialSize =
+    firstVariant?.size ||
+    (Array.isArray(product.sizeByModel?.[initialModel]) && product.sizeByModel[initialModel][0]) ||
+    sizeOptions[0] ||
+    'All Size';
+  const initialColor = firstVariant?.color || colorOptions[0]?.name || 'Default';
+
   // Selected variations
   const [selectedImage, setSelectedImage] = useState(
     product.thumbnails?.[0] || product.image
   );
   const [isVideoActive, setIsVideoActive] = useState(false);
-  const [selectedModel, setSelectedModel] = useState(
-    product.models?.[0]?.name || 'MOM DRESS ONLY STYLE 1'
-  );
-  const [selectedSize, setSelectedSize] = useState(
-    product.sizes?.[2] || product.sizes?.[0] || 'M'
-  );
-  const [selectedColor, setSelectedColor] = useState(
-    product.colors?.[0]?.name || 'NOIR MATTE'
-  );
+  const [selectedModel, setSelectedModel] = useState(initialModel);
+  const [selectedSize, setSelectedSize] = useState(initialSize);
+  const [selectedColor, setSelectedColor] = useState(initialColor);
   const [qty, setQty] = useState(1);
   const [isWishlist, setIsWishlist] = useState(false);
+
+  // Reset / sinkronkan pilihan ketika produk berubah atau varian dari API baru selesai dimuat
+  useEffect(() => {
+    setSelectedImage(product.thumbnails?.[0] || product.image);
+    setIsVideoActive(false);
+    setQty(1);
+
+    if (activeVariants.length > 0) {
+      const v0 = activeVariants[0];
+      setSelectedModel(v0.model || modelOptions[0]?.name || 'Standard');
+      setSelectedSize(String(v0.size ?? sizeOptions[0] ?? 'All Size'));
+      setSelectedColor(v0.color || colorOptions[0]?.name || 'Default');
+    } else {
+      const m0 = modelOptions[0]?.name || 'Standard';
+      const sList = product.sizeByModel?.[m0];
+      setSelectedModel(m0);
+      setSelectedSize((Array.isArray(sList) && sList[0]) || sizeOptions[0] || 'All Size');
+      setSelectedColor(colorOptions[0]?.name || 'Default');
+    }
+  }, [product?.id]);
+
+  // Pastikan pilihan model/size/color tetap valid jika daftar varian diperbarui dari server
+  useEffect(() => {
+    if (!activeVariants.length) return;
+    const modelValid = activeVariants.some((v) => normVal(v.model) === normVal(selectedModel));
+    const nextModel = modelValid ? selectedModel : (activeVariants[0].model || selectedModel);
+
+    const modelVariants = activeVariants.filter((v) => normVal(v.model) === normVal(nextModel));
+    const sizeValid = modelVariants.some((v) => normVal(v.size) === normVal(selectedSize));
+    const nextSize = sizeValid ? selectedSize : String(modelVariants[0]?.size ?? selectedSize);
+
+    const sizeVariants = modelVariants.filter((v) => normVal(v.size) === normVal(nextSize));
+    const colorPool = sizeVariants.length ? sizeVariants : modelVariants;
+    const colorValid = colorPool.some((v) => !v.color || normVal(v.color) === normVal(selectedColor));
+    const nextColor = colorValid ? selectedColor : (colorPool[0]?.color || selectedColor);
+
+    if (nextModel !== selectedModel) setSelectedModel(nextModel);
+    if (nextSize !== selectedSize) setSelectedSize(nextSize);
+    if (nextColor !== selectedColor) setSelectedColor(nextColor);
+  }, [activeVariants]);
+
+  const availableSizesForSelectedModel = useMemo(() => {
+    if (hasVariants) {
+      return activeVariants
+        .filter((v) => normVal(v.model) === normVal(selectedModel))
+        .map((v) => String(v.size ?? '').trim())
+        .filter((s, idx, arr) => s && arr.findIndex((x) => normVal(x) === normVal(s)) === idx);
+    }
+    const mapped = product.sizeByModel?.[selectedModel];
+    if (Array.isArray(mapped) && mapped.length > 0) return mapped.map((s) => String(s));
+    return sizeOptions;
+  }, [hasVariants, activeVariants, selectedModel, product.sizeByModel, sizeOptions]);
+
+  const isModelAvailable = (modelName) => {
+    if (!hasVariants) return true;
+    return activeVariants.some((v) => normVal(v.model) === normVal(modelName));
+  };
+
+  const isSizeAvailable = (sizeVal) => {
+    if (!hasVariants && !product.sizeByModel?.[selectedModel]) return true;
+    return availableSizesForSelectedModel.some((s) => normVal(s) === normVal(sizeVal));
+  };
+
+  const isColorAvailable = (colorName) => {
+    if (!hasVariants) return true;
+    return activeVariants.some(
+      (v) =>
+        normVal(v.model) === normVal(selectedModel) &&
+        (!selectedSize || normVal(v.size) === normVal(selectedSize)) &&
+        (!v.color || normVal(v.color) === normVal(colorName))
+    );
+  };
+
+  const handleSelectModel = (modelName) => {
+    if (!isModelAvailable(modelName)) return;
+    setSelectedModel(modelName);
+
+    if (hasVariants) {
+      const modelVariants = activeVariants.filter((v) => normVal(v.model) === normVal(modelName));
+      const sizeStillValid = modelVariants.some((v) => normVal(v.size) === normVal(selectedSize));
+      const nextSize = sizeStillValid ? selectedSize : String(modelVariants[0]?.size ?? '');
+      if (nextSize !== selectedSize) {
+        setSelectedSize(nextSize);
+      }
+
+      const sizeVariants = modelVariants.filter((v) => !nextSize || normVal(v.size) === normVal(nextSize));
+      const colorPool = sizeVariants.length ? sizeVariants : modelVariants;
+      const colorStillValid = colorPool.some((v) => !v.color || normVal(v.color) === normVal(selectedColor));
+      if (!colorStillValid && colorPool[0]?.color) {
+        setSelectedColor(colorPool[0].color);
+      }
+    } else if (Array.isArray(product.sizeByModel?.[modelName]) && product.sizeByModel[modelName].length > 0) {
+      const validSizes = product.sizeByModel[modelName];
+      if (!validSizes.some((s) => normVal(s) === normVal(selectedSize))) {
+        setSelectedSize(String(validSizes[0]));
+      }
+    }
+  };
+
+  const handleSelectSize = (sizeVal) => {
+    if (!isSizeAvailable(sizeVal)) return;
+    setSelectedSize(sizeVal);
+
+    if (hasVariants) {
+      const matchedVariants = activeVariants.filter(
+        (v) => normVal(v.model) === normVal(selectedModel) && normVal(v.size) === normVal(sizeVal)
+      );
+      const colorStillValid = matchedVariants.some(
+        (v) => !v.color || normVal(v.color) === normVal(selectedColor)
+      );
+      if (!colorStillValid && matchedVariants[0]?.color) {
+        setSelectedColor(matchedVariants[0].color);
+      }
+    }
+  };
+
+  const handleSelectColor = (colorName) => {
+    if (!isColorAvailable(colorName)) return;
+    setSelectedColor(colorName);
+  };
 
   const isItemWishlisted = typeof isWishlistProp === 'boolean' ? isWishlistProp : isWishlist;
 
@@ -57,13 +232,13 @@ export default function ProductDetailPage({
   };
 
   // Variant (warna/model/size) dapat membawa harga & harga tambahan sendiri dari katalog
-  const activeModelObj = product.models?.find((m) => m.name === selectedModel);
-  const activeVariant = (product.variants || []).find(
+  const activeModelObj = modelOptions.find((m) => normVal(m.name) === normVal(selectedModel));
+  const activeVariant = activeVariants.find(
     (v) =>
-      v.model === selectedModel &&
-      String(v.size ?? '') === String(selectedSize) &&
-      (!v.color || v.color === selectedColor)
-  );
+      normVal(v.model) === normVal(selectedModel) &&
+      normVal(v.size) === normVal(selectedSize) &&
+      (!v.color || !selectedColor || normVal(v.color) === normVal(selectedColor))
+  ) || null;
   const variantSellingPrice =
     activeVariant?.sellingPrice ||
     activeVariant?.selling_price ||
@@ -118,8 +293,12 @@ export default function ProductDetailPage({
   const feeCompanyNominal = Math.max(0, brandDiscountNominal - feeNominal);
 
   const handleActionClick = (actionType) => {
+    if (hasVariants && !activeVariant) {
+      return;
+    }
     const itemData = {
       id: product.id,
+      backendId: product.backendId ?? product.id,
       variantId: activeVariant?.id ?? null,
       title: product.title,
       brand: product.brand,
@@ -128,6 +307,7 @@ export default function ProductDetailPage({
       selectedSize,
       selectedColor,
       qty,
+      orderType: 'dp',
       price: netPrice,
       basePrice: num(sellingPrice),
       discountPct: saleDiscountPct,
@@ -380,45 +560,75 @@ export default function ProductDetailPage({
                     PILIH VARIASI MODEL
                   </label>
                   <span className="text-[11px] text-stone-500">
-                    Tersedia {product.models?.length || 1} Model Busana
+                    Tersedia {modelOptions.length || 1} Model Busana
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {(product.models || []).map((m) => (
-                    <button
-                      key={m.name}
-                      onClick={() => setSelectedModel(m.name)}
-                      className={`text-xs px-3.5 py-2 rounded-lg border transition cursor-pointer font-medium text-left ${
-                        selectedModel === m.name
-                          ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs'
-                          : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400'
-                      }`}
-                    >
-                      <span>{m.name}</span>
-                    </button>
-                  ))}
+                  {modelOptions.map((m) => {
+                    const available = isModelAvailable(m.name);
+                    const isSelected = normVal(selectedModel) === normVal(m.name);
+                    return (
+                      <button
+                        key={m.name}
+                        type="button"
+                        disabled={!available}
+                        onClick={() => handleSelectModel(m.name)}
+                        title={!available ? `Model ${m.name} tidak tersedia` : m.name}
+                        className={`text-xs px-3.5 py-2 rounded-lg border transition font-medium text-left ${
+                          !available
+                            ? 'bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed opacity-55 line-through'
+                            : isSelected
+                              ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs cursor-pointer'
+                              : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400 cursor-pointer'
+                        }`}
+                      >
+                        <span>{m.name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* Ukuran (Size) */}
+              {/* Ukuran (Size) - Terkunci otomatis jika tidak tersedia untuk model terpilih */}
               <div className="space-y-2">
-                <label className="text-xs font-bold text-stone-800">
-                  UKURAN (SIZE)
-                </label>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-stone-800">
+                    UKURAN (SIZE) : <span className="font-normal text-stone-600">{selectedSize}</span>
+                  </label>
+                  {availableSizesForSelectedModel.length < sizeOptions.length && (
+                    <span className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md font-medium">
+                      Tersedia untuk {selectedModel}: {availableSizesForSelectedModel.join(', ')}
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap gap-2">
-                  {(product.sizes || ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3L']).map((s) => (
-                    <button
-                      key={s}
-                      onClick={() => setSelectedSize(s)}
-                      className={`text-xs w-11 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer font-bold ${
-                        selectedSize === s
-                          ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs'
-                          : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400'
-                      }`}
-                    >
-                      {s}
-                    </button>
-                  ))}
+                  {sizeOptions.map((s) => {
+                    const available = isSizeAvailable(s);
+                    const isSelected = normVal(selectedSize) === normVal(s);
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        disabled={!available}
+                        onClick={() => handleSelectSize(s)}
+                        title={
+                          !available
+                            ? `Ukuran ${s} tidak tersedia untuk model ${selectedModel}`
+                            : `Pilih ukuran ${s}`
+                        }
+                        className={`text-xs min-w-[2.75rem] px-3 h-9 rounded-lg border flex items-center justify-center gap-1 transition font-bold ${
+                          !available
+                            ? 'bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed opacity-55 line-through'
+                            : isSelected
+                              ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs cursor-pointer'
+                              : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400 cursor-pointer'
+                        }`}
+                      >
+                        {!available && <span className="text-[10px]" aria-hidden="true">🔒</span>}
+                        <span>{s}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -428,23 +638,36 @@ export default function ProductDetailPage({
                   PILIHAN WARNA : <span className="font-normal text-stone-600">{selectedColor}</span>
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  {(product.colors || []).map((c) => (
-                    <button
-                      key={c.name}
-                      onClick={() => setSelectedColor(c.name)}
-                      className={`text-xs px-3 py-1.5 rounded-lg border flex items-center gap-2 transition cursor-pointer font-medium ${
-                        selectedColor === c.name
-                          ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs'
-                          : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400'
-                      }`}
-                    >
-                      <span
-                        className="w-3.5 h-3.5 rounded-full border border-stone-300 shrink-0"
-                        style={{ backgroundColor: c.hex }}
-                      />
-                      <span>{c.name}</span>
-                    </button>
-                  ))}
+                  {colorOptions.map((c) => {
+                    const available = isColorAvailable(c.name);
+                    const isSelected = normVal(selectedColor) === normVal(c.name);
+                    return (
+                      <button
+                        key={c.name}
+                        type="button"
+                        disabled={!available}
+                        onClick={() => handleSelectColor(c.name)}
+                        title={
+                          !available
+                            ? `Warna ${c.name} tidak tersedia untuk ${selectedModel} (${selectedSize})`
+                            : c.name
+                        }
+                        className={`text-xs px-3 py-1.5 rounded-lg border flex items-center gap-2 transition font-medium ${
+                          !available
+                            ? 'bg-stone-100 border-stone-200 text-stone-400 cursor-not-allowed opacity-50 line-through'
+                            : isSelected
+                              ? 'bg-white border-stone-800 ring-2 ring-stone-800 text-stone-900 shadow-xs cursor-pointer'
+                              : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400 cursor-pointer'
+                        }`}
+                      >
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-stone-300 shrink-0"
+                          style={{ backgroundColor: c.hex }}
+                        />
+                        <span>{c.name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -487,7 +710,12 @@ export default function ProductDetailPage({
                 <div className="flex items-center gap-3 pt-3">
                   <button
                     onClick={() => handleActionClick('buy_now')}
-                    className="flex-1 py-3 px-6 rounded-xl bg-[#6B1416] hover:bg-[#520C0E] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
+                    disabled={hasVariants && !activeVariant}
+                    className={`flex-1 py-3 px-6 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition ${
+                      hasVariants && !activeVariant
+                        ? 'bg-stone-300 text-stone-500 cursor-not-allowed'
+                        : 'bg-[#6B1416] hover:bg-[#520C0E] text-white cursor-pointer'
+                    }`}
                   >
                     <span>⚡</span>
                     <span>Beli Sekarang</span>
@@ -495,9 +723,14 @@ export default function ProductDetailPage({
 
                   <button
                     onClick={() => handleActionClick('cart')}
-                    className="flex-1 py-3 px-6 rounded-xl bg-white hover:bg-stone-50 border border-[#6B1416] text-[#6B1416] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition cursor-pointer"
+                    disabled={hasVariants && !activeVariant}
+                    className={`flex-1 py-3 px-6 rounded-xl border font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition ${
+                      hasVariants && !activeVariant
+                        ? 'bg-stone-100 border-stone-300 text-stone-400 cursor-not-allowed'
+                        : 'bg-white hover:bg-stone-50 border-[#6B1416] text-[#6B1416] cursor-pointer'
+                    }`}
                   >
-                    <CartIcon className="w-4 h-4 text-[#6B1416]" />
+                    <CartIcon className="w-4 h-4 text-current" />
                     <span>+ Keranjang</span>
                   </button>
 

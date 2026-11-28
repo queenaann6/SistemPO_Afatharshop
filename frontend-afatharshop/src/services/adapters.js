@@ -140,9 +140,49 @@ export const mapProduct = (product) => {
   const dpPct = paymentStages[0]?.pct || 0;
 
   const rawVariants = Array.isArray(product.variants) ? product.variants : [];
-  const variantModels = unique(rawVariants.map((variant) => variant.model));
-  const variantSizes = unique(rawVariants.map((variant) => variant.size));
-  const variantColors = unique(rawVariants.map((variant) => variant.color));
+  const activeRawVariants = rawVariants.filter((variant) => variant?.is_active !== false);
+  const effectiveRawVariants = activeRawVariants.length ? activeRawVariants : rawVariants;
+
+  const variantModels = unique(effectiveRawVariants.map((variant) => variant.model));
+  const variantSizes = unique(effectiveRawVariants.map((variant) => variant.size));
+  const variantColors = unique(effectiveRawVariants.map((variant) => variant.color));
+
+  const apiModelNames = Array.isArray(product.models)
+    ? unique(product.models.map((m) => (typeof m === 'object' ? m?.name : m)))
+    : [];
+  const apiSizeNames = Array.isArray(product.sizes) ? unique(product.sizes) : [];
+  const apiColorNames = Array.isArray(product.colors)
+    ? unique(product.colors.map((c) => (typeof c === 'object' ? c?.name : c)))
+    : [];
+
+  const resolvedModelNames = variantModels.length
+    ? variantModels
+    : (apiModelNames.length ? apiModelNames : DEFAULT_MODELS.map((model) => model.name));
+  const resolvedSizeNames = variantSizes.length
+    ? variantSizes
+    : (apiSizeNames.length ? apiSizeNames : DEFAULT_SIZES);
+  const resolvedColorNames = variantColors.length
+    ? variantColors
+    : (apiColorNames.length ? apiColorNames : DEFAULT_COLORS.map((color) => color.name));
+
+  const sizeByModel = {};
+  const colorByModel = {};
+  effectiveRawVariants.forEach((variant) => {
+    const mName = String(variant.model || '').trim();
+    const sName = String(variant.size ?? '').trim();
+    const cName = String(variant.color || '').trim();
+    if (!mName) return;
+    if (!sizeByModel[mName]) sizeByModel[mName] = [];
+    if (!colorByModel[mName]) colorByModel[mName] = [];
+    if (sName && !sizeByModel[mName].includes(sName)) sizeByModel[mName].push(sName);
+    if (cName && !colorByModel[mName].includes(cName)) colorByModel[mName].push(cName);
+  });
+  if (!Object.keys(sizeByModel).length && product.size_by_model && typeof product.size_by_model === 'object') {
+    Object.assign(sizeByModel, product.size_by_model);
+  }
+  if (!Object.keys(colorByModel).length && product.color_by_model && typeof product.color_by_model === 'object') {
+    Object.assign(colorByModel, product.color_by_model);
+  }
 
   const rawCloseStr = String(product.tutup_po_iso || product.tutup_po || product.close_date || product.closeDate || '').trim();
 
@@ -258,14 +298,22 @@ export const mapProduct = (product) => {
     stockQuota: toNumber(product.stock_quota),
     terminCount: paymentStages.length,
     paymentStages,
-    models: (variantModels.length ? variantModels : DEFAULT_MODELS.map((model) => model.name)).map(
-      (name) => ({ name, price: basePrice })
-    ),
-    sizes: variantSizes.length ? variantSizes : DEFAULT_SIZES,
-    colors: (variantColors.length ? variantColors : DEFAULT_COLORS.map((color) => color.name)).map(
-      colorOption
-    ),
-    variants: rawVariants.map((variant) => {
+    models: resolvedModelNames.map((name) => {
+      const apiModel = Array.isArray(product.models)
+        ? product.models.find((m) => (typeof m === 'object' ? m?.name : m) === name)
+        : null;
+      return {
+        name,
+        price: toNumber(typeof apiModel === 'object' ? (apiModel?.price_min ?? apiModel?.price) : basePrice, basePrice),
+        sizes: sizeByModel[name] || (typeof apiModel === 'object' && Array.isArray(apiModel?.sizes) ? apiModel.sizes : []),
+        colors: colorByModel[name] || (typeof apiModel === 'object' && Array.isArray(apiModel?.colors) ? apiModel.colors : [])
+      };
+    }),
+    sizes: resolvedSizeNames,
+    colors: resolvedColorNames.map(colorOption),
+    sizeByModel,
+    colorByModel,
+    variants: effectiveRawVariants.map((variant) => {
       const vSellingPrice = toNumber(
         variant.selling_price ||
         variant.sellingPrice ||
@@ -283,6 +331,8 @@ export const mapProduct = (product) => {
         color: variant.color,
         model: variant.model,
         size: String(variant.size ?? ''),
+        stock: toNumber(variant.stock ?? variant.quota, 0),
+        isActive: variant.is_active !== false,
         price: vSellingPrice,
         sellingPrice: vSellingPrice,
         originalPrice: vSellingPrice,
@@ -342,6 +392,53 @@ export const mapProducts = (payload) => {
   const list = Array.isArray(payload?.data) ? payload.data : [];
   return list.map(mapProduct);
 };
+
+export const mapCartItem = (item) => {
+  if (!item) return null;
+  const qty = Math.max(1, toNumber(item.qty ?? item.quantity, 1));
+  const price = toNumber(item.price);
+  const addon = toNumber(item.addon);
+  const basePrice = toNumber(item.basePrice ?? item.selling_price ?? item.original_price ?? item.price);
+  const feeNominal = item.feeNominal !== undefined
+    ? toNumber(item.feeNominal)
+    : Math.max(0, Math.round(basePrice - price));
+  const dpPct = toNumber(item.dpPct ?? item.minDpPercent, DEFAULT_DP_PCT);
+  const selectedModel = item.selectedModel || item.model || 'Standar';
+  const selectedSize = item.selectedSize || item.size || 'ALL';
+  const selectedColor = item.selectedColor || item.color || 'Default';
+
+  return {
+    ...item,
+    id: item.id,
+    cart_item_id: item.cart_item_id ?? item.id,
+    product_id: item.product_id ?? item.productId ?? null,
+    productId: item.productId ?? item.product_id ?? null,
+    variant_id: item.variant_id ?? item.variantId ?? null,
+    variantId: item.variantId ?? item.variant_id ?? null,
+    image: mediaUrl(item.image) || FALLBACK_IMAGE,
+    selectedModel,
+    selectedSize,
+    selectedColor,
+    model: selectedModel,
+    size: selectedSize,
+    color: selectedColor,
+    variant: item.variant || [selectedColor, selectedModel, selectedSize].filter(Boolean).join('/'),
+    qty,
+    price,
+    basePrice,
+    feeNominal,
+    feeMitraNominal: item.feeMitraNominal !== undefined ? toNumber(item.feeMitraNominal) : feeNominal * qty,
+    discountNominal: item.discountNominal !== undefined ? toNumber(item.discountNominal) : feeNominal * qty,
+    addon,
+    addonTotal: item.addonTotal !== undefined ? toNumber(item.addonTotal) : addon * qty,
+    dpPct,
+    minDpPercent: dpPct,
+    paymentStages: Array.isArray(item.paymentStages) ? item.paymentStages : null
+  };
+};
+
+export const mapCartItems = (items = []) =>
+  (Array.isArray(items) ? items : []).map(mapCartItem).filter(Boolean);
 
 export const roleIdFromApiUser = (user) => {
   const raw = String(user?.role || user?.level || '').toLowerCase();

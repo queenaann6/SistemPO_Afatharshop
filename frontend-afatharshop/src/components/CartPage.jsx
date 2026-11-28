@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRightIcon, XIcon, CartIcon, CheckIcon } from './Icons';
 
 export default function CartPage({
@@ -20,6 +20,16 @@ export default function CartPage({
   const [selectedItems, setSelectedItems] = useState(
     cartItems.map((_, idx) => idx)
   );
+  const prevLenRef = useRef(cartItems.length);
+
+  useEffect(() => {
+    if (prevLenRef.current === 0 && cartItems.length > 0) {
+      setSelectedItems(cartItems.map((_, idx) => idx));
+    } else {
+      setSelectedItems((prev) => prev.filter((idx) => idx < cartItems.length));
+    }
+    prevLenRef.current = cartItems.length;
+  }, [cartItems.length]);
 
   const formatRupiah = (val) => {
     return new Intl.NumberFormat('id-ID', {
@@ -101,7 +111,7 @@ export default function CartPage({
     selectedItems.includes(idx)
   );
   const totalPrice = activeCartItems.reduce(
-    (sum, item) => sum + (item.price * item.qty),
+    (sum, item) => sum + ((Number(item.price) || 0) + (Number(item.addon) || 0)) * (Number(item.qty) || 1),
     0
   );
 
@@ -248,6 +258,11 @@ export default function CartPage({
                                 </h3>
                                 <p className="text-xs sm:text-sm font-bold text-blue-700">
                                   {formatRupiah(item.price)}
+                                  {Number(item.addon) > 0 && (
+                                    <span className="ml-1.5 text-[10px] font-semibold text-amber-700">
+                                      + {formatRupiah(Number(item.addon))} tambahan
+                                    </span>
+                                  )}
                                 </p>
                                 <p className="text-[11px] text-stone-500">
                                   Variasi: <strong className="text-stone-700">{item.selectedModel || 'Standar'}</strong>, Warna: <strong className="text-stone-700">{item.selectedColor || 'Default'}</strong>

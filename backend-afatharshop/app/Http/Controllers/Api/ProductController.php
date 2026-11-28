@@ -275,6 +275,86 @@ class ProductController extends Controller
         $effectiveEstShipment = $product->estimated_shipment ?? $product->batch?->estimated_shipment;
         $effectiveStatus = $product->effective_status;
 
+        $mappedVariants = $activeVariants->values()->map(function ($v) use ($level, $product, $isSale, $discountPercent, $basePrice) {
+            $vBasePrice = (float) ($v->price > 0 ? $v->price : $basePrice);
+            $vSalePrice = ($isSale && $discountPercent > 0 && $vBasePrice > 0)
+                ? round($vBasePrice * (1.0 - ($discountPercent / 100.0)))
+                : $vBasePrice;
+
+            if ($level) {
+                $mult = $this->levelMultiplier($level->name, $product->brand);
+                $vUserPrice = round($vSalePrice * $mult);
+                $vUserFee = max(0, round($vBasePrice - $vUserPrice));
+            } else {
+                $vUserPrice = $vSalePrice;
+                $vUserFee = 0;
+            }
+
+            $arr = $v->toArray();
+            $arr['selling_price']  = $vBasePrice;
+            $arr['sellingPrice']   = $vBasePrice;
+            $arr['original_price'] = ($vUserPrice < $vBasePrice) ? $vBasePrice : null;
+            $arr['originalPrice']  = ($vUserPrice < $vBasePrice) ? $vBasePrice : null;
+            $arr['sale_price']     = $vSalePrice;
+            $arr['salePrice']      = $vSalePrice;
+            $arr['user_price']     = $vUserPrice;
+            $arr['userPrice']      = $vUserPrice;
+            $arr['user_fee']       = $vUserFee;
+            $arr['userFee']        = $vUserFee;
+            $arr['price']          = $vUserPrice;
+            $arr['base_price']     = $vBasePrice;
+            $arr['basePrice']      = $vBasePrice;
+            return $arr;
+        });
+
+        $sizeList = [];
+        $colorList = [];
+        $modelGroups = [];
+
+        foreach ($mappedVariants as $mv) {
+            $mName = trim((string) ($mv['model'] ?? ''));
+            $sName = trim((string) ($mv['size'] ?? ''));
+            $cName = trim((string) ($mv['color'] ?? ''));
+            $vPrice = (float) ($mv['user_price'] ?? $mv['price'] ?? $userPrice);
+
+            if ($sName !== '' && !in_array($sName, $sizeList, true)) {
+                $sizeList[] = $sName;
+            }
+            if ($cName !== '' && !in_array($cName, $colorList, true)) {
+                $colorList[] = $cName;
+            }
+            if ($mName !== '') {
+                if (!isset($modelGroups[$mName])) {
+                    $modelGroups[$mName] = [
+                        'name'      => $mName,
+                        'sizes'     => [],
+                        'colors'    => [],
+                        'price_min' => $vPrice,
+                        'price_max' => $vPrice,
+                    ];
+                }
+                if ($sName !== '' && !in_array($sName, $modelGroups[$mName]['sizes'], true)) {
+                    $modelGroups[$mName]['sizes'][] = $sName;
+                }
+                if ($cName !== '' && !in_array($cName, $modelGroups[$mName]['colors'], true)) {
+                    $modelGroups[$mName]['colors'][] = $cName;
+                }
+                if ($vPrice > 0) {
+                    $modelGroups[$mName]['price_min'] = $modelGroups[$mName]['price_min'] > 0
+                        ? min($modelGroups[$mName]['price_min'], $vPrice)
+                        : $vPrice;
+                    $modelGroups[$mName]['price_max'] = max($modelGroups[$mName]['price_max'], $vPrice);
+                }
+            }
+        }
+
+        $sizeByModel = [];
+        $colorByModel = [];
+        foreach ($modelGroups as $mName => $group) {
+            $sizeByModel[$mName] = $group['sizes'];
+            $colorByModel[$mName] = $group['colors'];
+        }
+
         return [
             'id'                 => $product->id,
             'name'               => $product->name,
@@ -334,37 +414,12 @@ class ProductController extends Controller
                     'fee'      => (float) $pr->fee,
                 ])->values()
                 : [],
-            'variants'           => $product->variants->map(function ($v) use ($level, $product, $isSale, $discountPercent, $basePrice) {
-                $vBasePrice = (float) ($v->price > 0 ? $v->price : $basePrice);
-                $vSalePrice = ($isSale && $discountPercent > 0 && $vBasePrice > 0)
-                    ? round($vBasePrice * (1.0 - ($discountPercent / 100.0)))
-                    : $vBasePrice;
-
-                if ($level) {
-                    $mult = $this->levelMultiplier($level->name, $product->brand);
-                    $vUserPrice = round($vSalePrice * $mult);
-                    $vUserFee = max(0, round($vBasePrice - $vUserPrice));
-                } else {
-                    $vUserPrice = $vSalePrice;
-                    $vUserFee = 0;
-                }
-
-                $arr = $v->toArray();
-                $arr['selling_price']  = $vBasePrice;
-                $arr['sellingPrice']   = $vBasePrice;
-                $arr['original_price'] = ($vUserPrice < $vBasePrice) ? $vBasePrice : null;
-                $arr['originalPrice']  = ($vUserPrice < $vBasePrice) ? $vBasePrice : null;
-                $arr['sale_price']     = $vSalePrice;
-                $arr['salePrice']      = $vSalePrice;
-                $arr['user_price']     = $vUserPrice;
-                $arr['userPrice']      = $vUserPrice;
-                $arr['user_fee']       = $vUserFee;
-                $arr['userFee']        = $vUserFee;
-                $arr['price']          = $vUserPrice;
-                $arr['base_price']     = $vBasePrice;
-                $arr['basePrice']      = $vBasePrice;
-                return $arr;
-            }),
+            'models'             => array_values($modelGroups),
+            'sizes'              => $sizeList,
+            'colors'             => $colorList,
+            'size_by_model'      => $sizeByModel,
+            'color_by_model'     => $colorByModel,
+            'variants'           => $mappedVariants,
             'is_active'          => (bool) $product->is_active,
             'created_at'         => $product->created_at,
         ];

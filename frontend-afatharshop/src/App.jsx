@@ -50,6 +50,7 @@ import {
   mapBatchToCore,
   mapBrands,
   mapBrandToCore,
+  mapCartItems,
   mapCategoryNames,
   mapCourier,
   mapDepositToCore,
@@ -1101,7 +1102,7 @@ export default function App() {
       .then((res) => {
         if (cancelled) return;
         if (Array.isArray(res?.data)) {
-          setCartItems(res.data);
+          setCartItems(mapCartItems(res.data));
         }
       })
       .catch((err) => {
@@ -1255,8 +1256,6 @@ export default function App() {
       setIsLoginPromptOpen(true);
       return;
     }
-    setCartItems((prev) => [item, ...prev]);
-    setIsSuccessCartOpen(true);
 
     if (tokenStore.get()) {
       try {
@@ -1271,12 +1270,23 @@ export default function App() {
         };
         const res = await api.cart.add(payload);
         if (res?.data && Array.isArray(res.data)) {
-          setCartItems(res.data);
+          setCartItems(mapCartItems(res.data));
+        } else {
+          setCartItems((prev) => [item, ...prev]);
         }
+        setIsSuccessCartOpen(true);
       } catch (err) {
         console.warn('Gagal menyimpan cart ke server:', err);
+        setToast({
+          show: true,
+          message: err?.message || 'Gagal menambahkan produk ke keranjang. Pastikan varian yang dipilih tersedia.'
+        });
       }
+      return;
     }
+
+    setCartItems((prev) => [item, ...prev]);
+    setIsSuccessCartOpen(true);
   };
 
   const isAdminRole = (roleOrUser) => {
@@ -1321,7 +1331,10 @@ export default function App() {
       const removeId = targetItem.cart_item_id || targetItem.id;
       if (removeId) {
         try {
-          await api.cart.remove(removeId);
+          const res = await api.cart.remove(removeId);
+          if (Array.isArray(res?.data)) {
+            setCartItems(mapCartItems(res.data));
+          }
         } catch (err) {
           console.warn('Gagal menghapus item keranjang dari server:', err);
         }
@@ -1346,9 +1359,10 @@ export default function App() {
             : item.cart_item_id === targetItem.cart_item_id || item.id === targetItem.id;
 
         if (!isMatch) return item;
-        const price = item.price || 0;
-        const total = price * newQty;
-        const dpPct = item.minDpPercent || 30;
+        const price = Number(item.price) || 0;
+        const addon = Number(item.addon) || 0;
+        const total = (price + addon) * newQty;
+        const dpPct = item.minDpPercent || item.dpPct || 30;
         const bookingAmount =
           item.orderType === 'full' ? total : Math.round((total * dpPct) / 100);
         const remainingAmount =
@@ -1357,6 +1371,7 @@ export default function App() {
         return {
           ...item,
           qty: newQty,
+          addonTotal: addon * newQty,
           bookingAmount,
           remainingAmount,
           subtotal: total
@@ -1368,7 +1383,10 @@ export default function App() {
       const updateId = targetItem.cart_item_id || targetItem.id;
       if (updateId) {
         try {
-          await api.cart.update(updateId, { quantity: newQty });
+          const res = await api.cart.update(updateId, { quantity: newQty });
+          if (Array.isArray(res?.data)) {
+            setCartItems(mapCartItems(res.data));
+          }
         } catch (err) {
           console.warn('Gagal update quantity item keranjang di server:', err);
         }
@@ -1521,7 +1539,7 @@ export default function App() {
           });
           // Tarik ulang keranjang dari server untuk memastikan sinkronisasi database
           api.cart.get().then((cRes) => {
-            if (Array.isArray(cRes?.data)) setCartItems(cRes.data);
+            if (Array.isArray(cRes?.data)) setCartItems(mapCartItems(cRes.data));
           }).catch(() => {});
         })
         .catch((error) => {
@@ -1842,14 +1860,14 @@ export default function App() {
       api.cart
         .sync(cartItems)
         .then((res) => {
-          if (Array.isArray(res?.data)) setCartItems(res.data);
+          if (Array.isArray(res?.data)) setCartItems(mapCartItems(res.data));
         })
         .catch(() => {});
     } else {
       api.cart
         .get()
         .then((res) => {
-          if (Array.isArray(res?.data)) setCartItems(res.data);
+          if (Array.isArray(res?.data)) setCartItems(mapCartItems(res.data));
         })
         .catch(() => {});
     }
