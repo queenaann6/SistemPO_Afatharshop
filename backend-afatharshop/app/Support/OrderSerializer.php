@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\ProductVariant;
 
 /**
  * Serializer tunggal untuk payload Order + Items + Invoice + Payments
@@ -25,6 +26,8 @@ class OrderSerializer
 
         $invoice = $order->invoice;
         $items = $order->items;
+        $variantIds = $items->pluck('product_variant_id')->filter()->unique()->values()->all();
+        $usedMap = ProductVariant::usedQuantitiesByVariantIds($variantIds);
 
         $itemsSubtotalSum = round((float) $items->sum('subtotal'), 2);
         $orderSubtotal = round((float) $order->subtotal, 2);
@@ -76,7 +79,7 @@ class OrderSerializer
                 'avatar' => $order->user->avatar,
             ] : null,
             'address'           => $order->address,
-            'items'             => $items->map(function ($item) use ($itemsAlreadyStoreNet) {
+            'items'             => $items->map(function ($item) use ($itemsAlreadyStoreNet, $usedMap) {
                 $qty = max(1, (int) $item->quantity);
                 $unitPrice = (float) $item->unit_price;
                 $fee = (float) $item->fee;
@@ -109,6 +112,8 @@ class OrderSerializer
                         'color'   => $item->variant->color,
                         'sku'     => $item->variant->sku,
                         'stock'   => $item->variant->stock,
+                        'used'    => (int) ($usedMap[$item->variant->id] ?? 0),
+                        'remaining_stock' => max(0, (int) $item->variant->stock - (int) ($usedMap[$item->variant->id] ?? 0)),
                         'price'   => (float) $item->variant->price,
                         'product' => $item->variant->product ? [
                             'id'                 => $item->variant->product->id,
@@ -152,7 +157,7 @@ class OrderSerializer
                 'outstanding_amount' => (float) $invoice->outstanding_amount,
                 'status'             => $invoice->status,
                 'due_at'             => optional($invoice->due_at)->toIso8601String(),
-                'installments'       => $invoice->installments->map(fn ($installment) => [
+                'installments'       => $invoice->installments->sortBy('sequence_number')->map(fn ($installment) => [
                     'id'              => $installment->id,
                     'type'            => $installment->type,
                     'sequence_number' => $installment->sequence_number,
@@ -161,20 +166,24 @@ class OrderSerializer
                     'status'          => $installment->status,
                     'due_at'          => optional($installment->due_at)->toIso8601String(),
                 ])->values(),
-                'payments'           => $invoice->payments->map(fn (Payment $payment) => [
-                    'id'               => $payment->id,
-                    'installment_id'   => $payment->installment_id,
-                    'amount'           => (float) $payment->amount,
-                    'status'           => $payment->status,
-                    'proof_url'        => $payment->proof_url,
-                    'method'           => $payment->method,
-                    'bank_name'        => $payment->bank_name,
-                    'account_number'   => $payment->account_number,
-                    'note'             => $payment->note,
-                    'rejection_reason' => $payment->rejection_reason,
-                    'uploaded_at'      => optional($payment->uploaded_at)->toIso8601String(),
-                    'verified_at'      => optional($payment->verified_at)->toIso8601String(),
-                ])->values(),
+                'payments'           => $invoice->payments->sortBy('id')->map(function (Payment $payment) use ($invoice) {
+                    $inst = $invoice->installments->firstWhere('id', $payment->installment_id);
+                    return [
+                        'id'               => $payment->id,
+                        'installment_id'   => $payment->installment_id,
+                        'stage'            => $inst?->type ?: ($payment->invoice_id ? 'ongkir' : null),
+                        'amount'           => (float) $payment->amount,
+                        'status'           => $payment->status,
+                        'proof_url'        => $payment->proof_url,
+                        'method'           => $payment->method,
+                        'bank_name'        => $payment->bank_name,
+                        'account_number'   => $payment->account_number,
+                        'note'             => $payment->note,
+                        'rejection_reason' => $payment->rejection_reason,
+                        'uploaded_at'      => optional($payment->uploaded_at)->toIso8601String(),
+                        'verified_at'      => optional($payment->verified_at)->toIso8601String(),
+                    ];
+                })->values(),
             ] : null,
         ];
     }

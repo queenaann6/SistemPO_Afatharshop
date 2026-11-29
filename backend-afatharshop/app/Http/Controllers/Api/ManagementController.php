@@ -192,6 +192,10 @@ class ManagementController extends Controller
                 'phone'           => $user->phone,
                 'avatar'          => $user->avatar,
                 'city'            => $user->city,
+                'gender'          => $user->gender,
+                'birth_date'      => $user->birth_date ? $user->birth_date->format('Y-m-d') : null,
+                'account_type'    => $user->account_type,
+                'language'        => $user->language,
                 'deposit_balance' => (float) $user->deposit_balance,
                 'is_active'       => (bool) $user->is_active,
                 'orders_count'    => (int) ($user->orders_count ?? 0),
@@ -794,7 +798,8 @@ class ManagementController extends Controller
         }
 
         $products = $query->get();
-        $data = $products->map(fn (Product $p) => $this->productPayload($p));
+        $usedByVariant = ProductVariant::usedQuantitiesByProductIds($products->pluck('id')->all());
+        $data = $products->map(fn (Product $p) => $this->productPayload($p, $usedByVariant));
 
         return response()->json([
             'success' => true,
@@ -1414,6 +1419,14 @@ class ManagementController extends Controller
         if ($role === 'keuangan') $role = 'finance';
         if ($role === 'direksi') $role = 'owner';
 
+        $actor = auth('api')->user();
+        if ($actor && $actor->role !== 'owner' && $role !== 'mitra') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya Owner yang dapat membuat akun tim admin.',
+            ], 403);
+        }
+
         $level = strtolower(trim((string) ($request->level ?? '')));
         $level = str_replace(['-', '_'], ' ', $level);
 
@@ -1480,6 +1493,10 @@ class ManagementController extends Controller
                 'level'           => $user->level,
                 'phone'           => $user->phone,
                 'city'            => $user->city,
+                'gender'          => $user->gender,
+                'birth_date'      => $user->birth_date ? $user->birth_date->format('Y-m-d') : null,
+                'account_type'    => $user->account_type,
+                'language'        => $user->language,
                 'deposit_balance' => (float) $user->deposit_balance,
                 'is_active'       => (bool) $user->is_active,
                 'created_at'      => optional($user->created_at)->toIso8601String(),
@@ -1493,6 +1510,34 @@ class ManagementController extends Controller
         $user = $numericId > 0 ? User::find($numericId) : null;
         if (!$user) {
             return response()->json(['success' => false, 'message' => 'User tidak ditemukan.'], 404);
+        }
+
+        $actor = auth('api')->user();
+        if ($actor && $actor->role !== 'owner') {
+            if (!$user->isMitra()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Hanya Owner yang dapat mengedit atau menonaktifkan akun tim admin.',
+                ], 403);
+            }
+            if ($request->filled('role')) {
+                $reqRole = strtolower(trim((string) $request->role));
+                if (in_array($reqRole, ['owner', 'finance', 'marketing', 'purchasing', 'keuangan', 'direksi'], true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Hanya Owner yang dapat mengubah peran akun tim admin.',
+                    ], 403);
+                }
+            }
+            if ($request->filled('level')) {
+                $reqLevel = str_replace(['-', '_'], ' ', strtolower(trim((string) $request->level)));
+                if (in_array($reqLevel, ['owner', 'finance', 'marketing', 'purchasing', 'keuangan', 'direksi'], true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Hanya Owner yang dapat mengubah peran akun tim admin.',
+                    ], 403);
+                }
+            }
         }
 
         if ($request->filled('nama') || $request->filled('name')) {
@@ -1610,6 +1655,10 @@ class ManagementController extends Controller
                 'level'           => $user->level,
                 'phone'           => $user->phone,
                 'city'            => $user->city,
+                'gender'          => $user->gender,
+                'birth_date'      => $user->birth_date ? $user->birth_date->format('Y-m-d') : null,
+                'account_type'    => $user->account_type,
+                'language'        => $user->language,
                 'deposit_balance' => (float) $user->deposit_balance,
                 'is_active'       => (bool) $user->is_active,
             ],
@@ -1618,6 +1667,14 @@ class ManagementController extends Controller
 
     public function destroyUser($id): JsonResponse
     {
+        $actor = auth('api')->user();
+        if ($actor && $actor->role !== 'owner') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya Owner yang dapat menghapus akun pengguna.',
+            ], 403);
+        }
+
         $numericId = is_numeric($id) ? (int) $id : (int) preg_replace('/\D/', '', (string) $id);
         $user = $numericId > 0 ? User::find($numericId) : null;
         if (!$user) {
@@ -1745,9 +1802,14 @@ class ManagementController extends Controller
                 ? date('Y-m-d H:i:s', $ts)
                 : ($batchModel?->close_date ? $batchModel->close_date->format('Y-m-d H:i:s') : null);
 
-            $estShipment = ($request->filled('estimated_shipment') && ($ets = strtotime($request->estimated_shipment)) && $ets > 0)
-                ? date('Y-m-d', $ets)
-                : ($batchModel?->estimated_shipment ? $batchModel->estimated_shipment->toDateString() : null);
+            $rawOpenDate = $request->input('open_date') ?? $request->input('openDate');
+            $openDate = $rawOpenDate ? $this->parseFlexibleDate((string) $rawOpenDate) : null;
+            if (!$openDate && $batchModel?->start_date) {
+                $openDate = $batchModel->start_date->toDateString();
+            }
+
+            $rawEst = $request->input('estimated_shipment') ?? $request->input('readyEstimate') ?? $request->input('ready_estimate');
+            $resolvedEst = $this->resolveEstimatedShipment($rawEst !== null ? (string) $rawEst : null, $batchModel);
 
             $status = $request->status ?? 'pre_order';
             if ($batchModel && $batchModel->status === 'closed' && $status === 'pre_order') {
@@ -1757,33 +1819,37 @@ class ManagementController extends Controller
             $articleCode = $request->article_code ?: ($request->series ?: 'ART-' . strtoupper(Str::random(6)));
 
             $p = Product::create([
-                'name'               => $name,
-                'article_code'       => $articleCode,
-                'brand_id'           => $brandId,
-                'category_id'        => $categoryId,
-                'po_batch_id'        => $batchId,
-                'image'              => $request->image ?? null,
-                'image2'             => $request->image2 ?? null,
-                'image3'             => $request->image3 ?? null,
-                'image4'             => $request->image4 ?? null,
-                'image5'             => $request->image5 ?? null,
-                'image6'             => $request->image6 ?? null,
-                'reel_url'           => $request->reel_url ?? $request->reelUrl ?? $request->video_url ?? null,
-                'thumbnails'         => $request->thumbnails ?? array_values(array_filter([$request->image, $request->image2, $request->image3, $request->image4, $request->image5, $request->image6])),
-                'series'             => $request->series ?? null,
-                'status'             => $status,
-                'tutup_po'           => $tutupPo,
-                'estimated_shipment' => $estShipment,
-                'min_dp_percent'     => (int) ($request->min_dp_percent ?: ($request->dpPct ?: TerminPlan::DEFAULT_DP_PERCENT)),
-                'payment_stages'     => $request->input('payment_stages') ?? $request->input('paymentStages') ?? $request->input('stages') ?? null,
-                'termin_count'       => (int) ($request->input('terminCount') ?? $request->input('termin_count') ?? 2),
-                'stock_quota'        => (int) ($request->stock_quota ?? 50),
-                'description'        => $request->description ?? null,
-                'material_detail'    => $request->material_detail ?? null,
-                'is_sale'            => $request->boolean('is_sale', false),
-                'discount_percent'   => (int) ($request->discount_percent ?? 0),
-                'original_price'     => $request->original_price ? (float) $request->original_price : null,
-                'is_active'          => true,
+                'name'                    => $name,
+                'article_code'            => $articleCode,
+                'brand_id'                => $brandId,
+                'category_id'             => $categoryId,
+                'po_batch_id'             => $batchId,
+                'image'                   => $request->image ?? null,
+                'image2'                  => $request->image2 ?? null,
+                'image3'                  => $request->image3 ?? null,
+                'image4'                  => $request->image4 ?? null,
+                'image5'                  => $request->image5 ?? null,
+                'image6'                  => $request->image6 ?? null,
+                'reel_url'                => $request->reel_url ?? $request->reelUrl ?? $request->video_url ?? null,
+                'thumbnails'              => $request->thumbnails ?? array_values(array_filter([$request->image, $request->image2, $request->image3, $request->image4, $request->image5, $request->image6])),
+                'options_data'            => $request->input('options_data') ?? $request->input('options') ?? null,
+                'series'                  => $request->series ?? null,
+                'status'                  => $status,
+                'tutup_po'                => $tutupPo,
+                'open_date'               => $openDate,
+                'estimated_shipment'      => $resolvedEst['date'],
+                'estimated_shipment_text' => $resolvedEst['text'],
+                'min_dp_percent'          => (int) ($request->min_dp_percent ?: ($request->dpPct ?: TerminPlan::DEFAULT_DP_PERCENT)),
+                'payment_stages'          => $request->input('payment_stages') ?? $request->input('paymentStages') ?? $request->input('stages') ?? null,
+                'termin_count'            => (int) ($request->input('terminCount') ?? $request->input('termin_count') ?? 2),
+                'stock_quota'             => (int) ($request->stock_quota ?? 50),
+                'description'             => $request->description ?? null,
+                'material_detail'         => $request->material_detail ?? null,
+                'is_sale'                 => $request->boolean('is_sale', false),
+                'discount_percent'        => (int) ($request->discount_percent ?? 0),
+                'original_price'          => $request->original_price ? (float) $request->original_price : null,
+                'sale_quota'              => $request->input('sale_quota') ?? $request->input('saleQuota') ?? null,
+                'is_active'               => true,
             ]);
 
             $this->syncVariants($p, $request->variants, (int) ($request->stock_quota ?? 50));
@@ -1838,13 +1904,23 @@ class ManagementController extends Controller
         $fields = [
             'name', 'series', 'article_code', 'status', 'description', 'material_detail',
             'image', 'image2', 'image3', 'image4', 'image5', 'image6', 'reel_url', 'thumbnails',
-            'is_active', 'is_sale', 'discount_percent', 'original_price',
+            'is_active', 'is_sale', 'discount_percent', 'original_price', 'sale_quota',
             'min_dp_percent', 'payment_stages', 'termin_count', 'stock_quota'
         ];
         foreach ($fields as $f) {
             if ($request->has($f)) {
                 $product->{$f} = $request->{$f};
             }
+        }
+        if ($request->has('options') || $request->has('options_data')) {
+            $product->options_data = $request->input('options_data') ?? $request->input('options');
+        }
+        if ($request->has('saleQuota') && !$request->has('sale_quota')) {
+            $product->sale_quota = $request->input('saleQuota');
+        }
+        if ($request->has('open_date') || $request->has('openDate')) {
+            $rawOpen = $request->input('open_date') ?? $request->input('openDate');
+            $product->open_date = $rawOpen ? $this->parseFlexibleDate((string) $rawOpen) : null;
         }
         if ($request->has('reelUrl') || $request->has('video_url')) {
             $product->reel_url = $request->input('reelUrl') ?? $request->input('video_url');
@@ -1860,19 +1936,32 @@ class ManagementController extends Controller
         }
         if ($request->filled('title')) $product->name = trim((string) $request->title);
         if ($request->filled('tutup_po')) {
-            $ts = strtotime($request->tutup_po);
+            $rawTutup = trim((string) $request->tutup_po);
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawTutup)) {
+                $rawTutup .= ' 23:59:59';
+            }
+            $ts = strtotime($rawTutup);
             if ($ts && $ts > 0) {
                 $product->tutup_po = date('Y-m-d H:i:s', $ts);
             }
-        } elseif ($product->po_batch_id && !$product->tutup_po) {
+        } elseif ($request->has('tutup_po') && ($request->tutup_po === null || $request->tutup_po === '')) {
+            $b = $product->po_batch_id ? PoBatch::find($product->po_batch_id) : null;
+            $product->tutup_po = $b?->close_date;
+        } elseif ($product->po_batch_id && ($product->isDirty('po_batch_id') || !$product->tutup_po)) {
             $b = PoBatch::find($product->po_batch_id);
             if ($b?->close_date) {
                 $product->tutup_po = $b->close_date;
             }
         }
-        if ($request->has('estimated_shipment')) {
-            $ets = $request->filled('estimated_shipment') ? strtotime($request->estimated_shipment) : false;
-            $product->estimated_shipment = ($ets && $ets > 0) ? date('Y-m-d', $ets) : null;
+        if ($request->input('status') === 'pre_order' && !$request->has('is_active')) {
+            $product->is_active = true;
+        }
+        if ($request->has('estimated_shipment') || $request->has('readyEstimate') || $request->has('ready_estimate')) {
+            $rawEst = $request->input('estimated_shipment') ?? $request->input('readyEstimate') ?? $request->input('ready_estimate');
+            $batchModel = $product->po_batch_id ? PoBatch::find($product->po_batch_id) : null;
+            $resolvedEst = $this->resolveEstimatedShipment($rawEst !== null ? (string) $rawEst : null, $batchModel);
+            $product->estimated_shipment = $resolvedEst['date'];
+            $product->estimated_shipment_text = $resolvedEst['text'];
         }
 
         DB::transaction(function () use ($request, $product) {
@@ -2016,7 +2105,7 @@ class ManagementController extends Controller
             'name'               => $name,
             'brand_id'           => $brandId,
             'start_date'         => $request->start_date ? date('Y-m-d', strtotime($request->start_date)) : now()->toDateString(),
-            'close_date'         => $request->close_date ? date('Y-m-d H:i:s', strtotime($request->close_date)) : null,
+            'close_date'         => $this->normalizeCloseDateTime($request->close_date),
             'estimated_shipment' => $request->estimated_shipment ? date('Y-m-d', strtotime($request->estimated_shipment)) : null,
             'status'             => $request->status ?? 'open',
         ]);
@@ -2055,8 +2144,13 @@ class ManagementController extends Controller
             $batch->status = $status;
         }
         if ($request->filled('start_date')) $batch->start_date = date('Y-m-d', strtotime($request->start_date));
-        if ($request->filled('close_date')) $batch->close_date = date('Y-m-d H:i:s', strtotime($request->close_date));
-        if ($request->filled('estimated_shipment')) $batch->estimated_shipment = date('Y-m-d', strtotime($request->estimated_shipment));
+        if ($request->filled('close_date')) $batch->close_date = $this->normalizeCloseDateTime($request->close_date);
+        if ($request->filled('estimated_shipment')) {
+            $parsedBatchEst = $this->parseFlexibleDate((string) $request->estimated_shipment);
+            if ($parsedBatchEst) {
+                $batch->estimated_shipment = $parsedBatchEst;
+            }
+        }
 
         try {
             if ($request->has('brand_id') || $request->has('brand')) {
@@ -2078,6 +2172,7 @@ class ManagementController extends Controller
         }
         if ($request->filled('estimated_shipment')) {
             $productUpdates['estimated_shipment'] = $batch->estimated_shipment;
+            $productUpdates['estimated_shipment_text'] = null;
         }
         if (!empty($productUpdates)) {
             Product::where('po_batch_id', $batch->id)->update($productUpdates);
@@ -2642,6 +2737,13 @@ class ManagementController extends Controller
         }
 
         $marketingStatus = strtoupper(trim((string) ($request->input('marketing_status') ?? $request->input('marketingStatus') ?? '')));
+        if (in_array($marketingStatus, ['DITOLAK', 'REJECT', 'REJECTED'], true)) {
+            $marketingStatus = 'TOLAK';
+        } elseif (in_array($marketingStatus, ['DISETUJUI', 'APPROVED'], true)) {
+            $marketingStatus = 'ACC';
+        } elseif (in_array($marketingStatus, ['MENUNGGU ACC', 'MENUNGGU'], true)) {
+            $marketingStatus = 'PENDING';
+        }
         if ($marketingStatus !== '') {
             $order->marketing_status = $marketingStatus;
             if ($request->filled('marketing_by') || $request->filled('marketingBy')) {
@@ -2693,8 +2795,11 @@ class ManagementController extends Controller
         if ($request->has('notes')) {
             $order->notes = $request->notes;
         }
+        $prevShippingCost = (float) $order->shipping_cost;
+        $shippingUpdated = false;
         if ($request->has('shipping_cost')) {
             $shipping = max(0, (float) $request->shipping_cost);
+            $shippingUpdated = abs($shipping - $prevShippingCost) > 0.01 && $shipping > 0;
             $order->shipping_cost = $shipping;
             $order->total_amount = round((float) $order->subtotal + $shipping, 2);
             $order->ongkir_at = $request->filled('ongkir_at') || $request->filled('ongkirAt')
@@ -2747,6 +2852,36 @@ class ManagementController extends Controller
                 $dpInstallment = $invoice->installments()->where('type', 'dp')->first();
                 if ($dpInstallment) {
                     Payment::where('installment_id', $dpInstallment->id)
+                        ->where('status', 'menunggu_verifikasi')
+                        ->update([
+                            'status'           => 'ditolak',
+                            'rejection_reason' => $request->input('note') ?? 'Ditolak Finance',
+                            'verified_by'      => auth('api')->id(),
+                            'verified_at'      => now(),
+                        ]);
+                }
+            }
+
+            $dp2StatusReq = strtoupper(trim((string) ($request->input('dp2Status') ?? $request->input('dp2_status') ?? $request->input('cicilanStatus') ?? $request->input('cicilan_status') ?? '')));
+            if ($dp2StatusReq === 'ACC' || $dp2StatusReq === 'LUNAS') {
+                $dp2Installment = $invoice->installments()->where('type', 'like', 'cicilan%')->first();
+                if ($dp2Installment) {
+                    $dp2Installment->status = 'lunas';
+                    $dp2Installment->paid_amount = $dp2Installment->amount;
+                    $dp2Installment->save();
+
+                    Payment::where('installment_id', $dp2Installment->id)
+                        ->where('status', 'menunggu_verifikasi')
+                        ->update([
+                            'status'      => 'disetujui',
+                            'verified_by' => auth('api')->id(),
+                            'verified_at' => now(),
+                        ]);
+                }
+            } elseif (in_array($dp2StatusReq, ['TOLAK', 'DITOLAK'], true)) {
+                $dp2Installment = $invoice->installments()->where('type', 'like', 'cicilan%')->first();
+                if ($dp2Installment) {
+                    Payment::where('installment_id', $dp2Installment->id)
                         ->where('status', 'menunggu_verifikasi')
                         ->update([
                             'status'           => 'ditolak',
@@ -2817,6 +2952,16 @@ class ManagementController extends Controller
                 $order->ready_at = $order->ready_at ?? now();
                 $order->save();
             }
+        }
+
+        if ($shippingUpdated && $order->user_id) {
+            $courierInfo = $order->courier_name ? " ({$order->courier_name})" : '';
+            $this->notify(
+                (int) $order->user_id,
+                'Tagihan Ongkos Kirim Tersedia',
+                "Ongkos kirim pesanan {$order->order_number}{$courierInfo} sebesar Rp " . number_format((float) $order->shipping_cost, 0, ',', '.') . ' telah diinput oleh Finance. Silakan lakukan pembayaran ongkir.',
+                'payment'
+            );
         }
 
         if ($order->status !== $prevStatus) {
@@ -3086,7 +3231,7 @@ class ManagementController extends Controller
         if (!$actor) {
             return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
         }
-        $isAdminFinance = in_array($actor->role ?? '', ['owner', 'finance'], true);
+        $isAdminFinance = in_array($actor->role ?? '', ['owner', 'finance', 'marketing'], true);
         if (!$isAdminFinance && (int) $invoice->order?->user_id !== (int) $actor->id) {
             return response()->json([
                 'success' => false,
@@ -3356,7 +3501,7 @@ class ManagementController extends Controller
         if (!$actor) {
             return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
         }
-        $isAdminFinance = in_array($actor->role ?? '', ['owner', 'finance'], true);
+        $isAdminFinance = in_array($actor->role ?? '', ['owner', 'finance', 'marketing'], true);
         $rawTargetId = $isAdminFinance ? ($request->user_id ?? $actor->id) : $actor->id;
         if (is_string($rawTargetId) && preg_match('/^[a-z]+-(\d+)$/i', trim($rawTargetId), $m)) {
             $rawTargetId = $m[1];
@@ -3728,6 +3873,19 @@ class ManagementController extends Controller
      * Nama tahap versi dashboard ('DP', 'Cicilan 1', 'Pelunasan', 'ongkir') ke tipe installment.
      * Tahap 'ongkir' tidak punya baris cicilan sehingga dikembalikan null.
      */
+    private function normalizeCloseDateTime(?string $raw): ?string
+    {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+        $clean = trim($raw);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $clean)) {
+            $clean .= ' 23:59:59';
+        }
+        $ts = strtotime($clean);
+        return ($ts && $ts > 0) ? date('Y-m-d H:i:s', $ts) : null;
+    }
+
     private function installmentType(string $stage): ?string
     {
         $raw = strtolower(trim($stage));
@@ -3735,14 +3893,19 @@ class ManagementController extends Controller
         if ($raw === '') {
             return null;
         }
-        if ($raw === 'dp' || str_starts_with($raw, 'dp')) {
-            return 'dp';
-        }
         if (str_contains($raw, 'pelunasan') || $raw === 'lunas') {
             return 'pelunasan';
         }
-        if (str_contains($raw, 'cicilan') || $raw === 'installment') {
+        if (
+            str_contains($raw, 'cicilan')
+            || $raw === 'installment'
+            || preg_match('/^dp[\s_-]*2\b/', $raw)
+            || str_contains($raw, 'termin 2')
+        ) {
             return 'cicilan';
+        }
+        if ($raw === 'dp' || str_starts_with($raw, 'dp')) {
+            return 'dp';
         }
 
         return null;
@@ -4095,6 +4258,70 @@ class ManagementController extends Controller
         ];
     }
 
+    private function parseFlexibleDate(?string $raw): ?string
+    {
+        if ($raw === null) return null;
+        $str = trim($raw);
+        if ($str === '' || $str === '-' || $str === '—' || str_starts_with($str, '1970')) {
+            return null;
+        }
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $str, $m)) {
+            $y = (int) $m[1];
+            return $y > 1970 ? sprintf('%04d-%02d-%02d', $y, (int) $m[2], (int) $m[3]) : null;
+        }
+        if (preg_match('/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/', $str, $m)) {
+            $d = (int) $m[1];
+            $mo = (int) $m[2];
+            $y = (int) $m[3];
+            if ($y > 1970 && checkdate($mo, $d, $y)) {
+                return sprintf('%04d-%02d-%02d', $y, $mo, $d);
+            }
+        }
+        $indoMonths = [
+            'januari' => 1, 'jan' => 1,
+            'februari' => 2, 'feb' => 2,
+            'maret' => 3, 'mar' => 3,
+            'april' => 4, 'apr' => 4,
+            'mei' => 5,
+            'juni' => 6, 'jun' => 6,
+            'juli' => 7, 'jul' => 7,
+            'agustus' => 8, 'agu' => 8, 'agt' => 8, 'aug' => 8,
+            'september' => 9, 'sep' => 9, 'sept' => 9,
+            'oktober' => 10, 'okt' => 10, 'oct' => 10,
+            'november' => 11, 'nov' => 11,
+            'desember' => 12, 'des' => 12, 'dec' => 12,
+        ];
+        if (preg_match('/^(\d{1,2})\s+([a-zA-Z]+)\s+(\d{4})/', $str, $m)) {
+            $d = (int) $m[1];
+            $monthKey = mb_strtolower($m[2]);
+            $y = (int) $m[3];
+            if (isset($indoMonths[$monthKey]) && $y > 1970 && checkdate($indoMonths[$monthKey], $d, $y)) {
+                return sprintf('%04d-%02d-%02d', $y, $indoMonths[$monthKey], $d);
+            }
+        }
+        $ts = strtotime($str);
+        if ($ts !== false && $ts > 0 && (int) date('Y', $ts) > 1970) {
+            return date('Y-m-d', $ts);
+        }
+        return null;
+    }
+
+    private function resolveEstimatedShipment(?string $raw, ?PoBatch $batch = null): array
+    {
+        $trimmed = trim((string) ($raw ?? ''));
+        if ($trimmed === '' || $trimmed === '-' || $trimmed === '—' || str_starts_with($trimmed, '1970')) {
+            $batchDate = ($batch?->estimated_shipment && $batch->estimated_shipment->year > 1970)
+                ? $batch->estimated_shipment->toDateString()
+                : null;
+            return ['date' => $batchDate, 'text' => null];
+        }
+        $parsedDate = $this->parseFlexibleDate($trimmed);
+        if ($parsedDate !== null) {
+            return ['date' => $parsedDate, 'text' => null];
+        }
+        return ['date' => null, 'text' => mb_substr($trimmed, 0, 200)];
+    }
+
     private function formatIndonesianDate(?\DateTimeInterface $date, bool $withTime = false): ?string
     {
         if (!$date || (int) $date->format('Y') <= 1970) return null;
@@ -4111,11 +4338,17 @@ class ManagementController extends Controller
         return $formatted;
     }
 
-    private function productPayload(Product $product): array
+    private function productPayload(Product $product, ?array $usedByVariant = null): array
     {
         $effectiveTutupPo = $product->effective_tutup_po;
         $effectiveEstShipment = $product->estimated_shipment ?? $product->batch?->estimated_shipment;
+        $effectiveEstText = trim((string) ($product->estimated_shipment_text ?? ''));
         $effectiveStatus = $product->effective_status;
+        if ($usedByVariant === null) {
+            $usedByVariant = ProductVariant::usedQuantitiesByProductIds([$product->id]);
+        }
+        $totalQuota = (int) $product->variants->sum('stock');
+        $totalUsed = (int) $product->variants->sum(fn ($v) => (int) ($usedByVariant[$v->id] ?? 0));
 
         return [
             'id'                 => $product->id,
@@ -4138,6 +4371,7 @@ class ManagementController extends Controller
             'reel_url'           => $product->reel_url,
             'reelUrl'            => $product->reel_url,
             'thumbnails'         => $product->thumbnails ?: array_values(array_filter([$product->image, $product->image2, $product->image3, $product->image4, $product->image5, $product->image6])),
+            'options'            => $product->options_data ?: null,
             'series'             => $product->series,
             'status'             => $effectiveStatus,
             'is_closed'          => $product->isClosedPo(),
@@ -4146,35 +4380,45 @@ class ManagementController extends Controller
             'tutup_po_iso'       => $effectiveTutupPo?->toIso8601String(),
             'close_date'         => $effectiveTutupPo?->toDateString(),
             'close_time'         => $effectiveTutupPo?->format('H:i') ?? '23:59',
-            'open_date'          => optional($product->batch?->start_date)->toDateString(),
-            'estimated_shipment' => $this->formatIndonesianDate($effectiveEstShipment, false),
+            'open_date'          => optional($product->open_date ?? $product->batch?->start_date)->toDateString(),
+            'estimated_shipment' => $effectiveEstText !== '' ? $effectiveEstText : $this->formatIndonesianDate($effectiveEstShipment, false),
             'shipment_iso'       => $effectiveEstShipment && $effectiveEstShipment->year > 1970 ? $effectiveEstShipment->toDateString() : null,
+            'estimated_shipment_text' => $effectiveEstText !== '' ? $effectiveEstText : null,
             'min_dp_percent'     => (int) ($product->min_dp_percent ?: TerminPlan::DEFAULT_DP_PERCENT),
             'dp_percent'         => (int) ($product->min_dp_percent ?: TerminPlan::DEFAULT_DP_PERCENT),
             'payment_stages'     => $product->payment_stages,
             'stages'             => $product->payment_stages,
             'termin_count'       => (int) ($product->termin_count ?? 2),
             'stock_quota'        => (int) ($product->stock_quota ?? 50),
+            'used'               => $totalUsed,
+            'used_stock'         => $totalUsed,
+            'remaining_stock'    => max(0, ($totalQuota > 0 ? $totalQuota : (int) ($product->stock_quota ?? 0)) - $totalUsed),
             'description'        => $product->description,
             'material_detail'    => $product->material_detail,
             'is_sale'            => (bool) $product->is_sale,
             'discount_percent'   => (int) ($product->discount_percent ?? 0),
             'original_price'     => (float) ($product->original_price ?? 0),
+            'sale_quota'         => $product->sale_quota,
             'is_active'          => (bool) $product->is_active,
             'price'              => (float) ($product->variants->where('price', '>', 0)->min('price') ?: ($product->original_price ?: ($product->prices->min('price') ?: 0))),
-            'variants'           => $product->variants->map(fn ($v) => [
-                'id'        => $v->id,
-                'model'     => $v->model,
-                'size'      => $v->size,
-                'color'     => $v->color,
-                'sku'       => $v->sku,
-                'stock'     => (int) $v->stock,
-                'quota'     => (int) $v->stock,
-                'price'     => $v->price !== null ? (float) $v->price : null,
-                'addon'     => (float) ($v->addon ?? 0),
-                'hpp'       => $v->hpp !== null ? (float) $v->hpp : null,
-                'is_active' => (bool) $v->is_active,
-            ])->values(),
+            'variants'           => $product->variants->map(function ($v) use ($usedByVariant) {
+                $usedQty = (int) ($usedByVariant[$v->id] ?? 0);
+                return [
+                    'id'              => $v->id,
+                    'model'           => $v->model,
+                    'size'            => $v->size,
+                    'color'           => $v->color,
+                    'sku'             => $v->sku,
+                    'stock'           => (int) $v->stock,
+                    'quota'           => (int) $v->stock,
+                    'used'            => $usedQty,
+                    'remaining_stock' => max(0, (int) $v->stock - $usedQty),
+                    'price'           => $v->price !== null ? (float) $v->price : null,
+                    'addon'           => (float) ($v->addon ?? 0),
+                    'hpp'             => $v->hpp !== null ? (float) $v->hpp : null,
+                    'is_active'       => (bool) $v->is_active,
+                ];
+            })->values(),
             'prices'             => $product->prices->map(fn ($pr) => [
                 'id'       => $pr->id,
                 'level_id' => $pr->level_id,
@@ -4223,7 +4467,13 @@ class ManagementController extends Controller
         $endDate = $request->input('end_date');
 
         $orderQuery = Order::active();
-        $paymentQuery = Payment::query()->where('status', 'disetujui');
+        $paymentQuery = Payment::query()
+            ->where('status', 'disetujui')
+            ->whereHas('invoice.order', function ($q) {
+                $q->whereNull('deleted_at')
+                    ->whereNotIn('status', ['batal', 'Dibatalkan', 'Ditolak'])
+                    ->whereRaw("UPPER(COALESCE(marketing_status, '')) != 'TOLAK'");
+            });
 
         if ($startDate) {
             $orderQuery->whereDate('created_at', '>=', $startDate);
@@ -4235,9 +4485,18 @@ class ManagementController extends Controller
         }
 
         $totalOrders = (clone $orderQuery)->count();
-        $totalOmzet = (float) (clone $orderQuery)->where('status', '!=', 'batal')->where('status', '!=', 'Dibatalkan')->sum('total_amount');
+        $validOrderQuery = (clone $orderQuery)
+            ->whereNotIn('status', ['batal', 'Dibatalkan', 'Ditolak'])
+            ->whereRaw("UPPER(COALESCE(marketing_status, '')) != 'TOLAK'");
+        $totalOmzet = (float) (clone $validOrderQuery)->sum('total_amount');
         $totalPaid = (float) (clone $paymentQuery)->sum('amount');
-        $totalOutstanding = max(0, $totalOmzet - $totalPaid);
+        $totalOutstanding = (float) Invoice::whereHas('order', function ($q) use ($startDate, $endDate) {
+            $q->whereNull('deleted_at')
+                ->whereNotIn('status', ['batal', 'Dibatalkan', 'Ditolak'])
+                ->whereRaw("UPPER(COALESCE(marketing_status, '')) != 'TOLAK'")
+                ->when($startDate, fn ($dq) => $dq->whereDate('created_at', '>=', $startDate))
+                ->when($endDate, fn ($dq) => $dq->whereDate('created_at', '<=', $endDate));
+        })->sum('outstanding_amount');
 
         $statusCounts = (clone $orderQuery)
             ->select('status', DB::raw('count(*) as count'))
@@ -4301,12 +4560,14 @@ class ManagementController extends Controller
                 ->select(
                     'product_variants.id as variant_id',
                     'product_variants.product_id',
+                    'product_variants.model',
                     'product_variants.sku',
                     'product_variants.color',
                     'product_variants.size',
+                    'product_variants.stock',
                     DB::raw('SUM(order_items.quantity) as total_ordered_qty')
                 )
-                ->groupBy('product_variants.id', 'product_variants.product_id', 'product_variants.sku', 'product_variants.color', 'product_variants.size')
+                ->groupBy('product_variants.id', 'product_variants.product_id', 'product_variants.model', 'product_variants.sku', 'product_variants.color', 'product_variants.size', 'product_variants.stock')
                 ->get();
 
             $orderProductionStatuses = Order::active()

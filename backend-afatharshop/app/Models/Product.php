@@ -25,7 +25,9 @@ class Product extends Model
         'series',
         'status',
         'tutup_po',
+        'open_date',
         'estimated_shipment',
+        'estimated_shipment_text',
         'min_dp_percent',
         'payment_stages',
         'termin_count',
@@ -35,6 +37,8 @@ class Product extends Model
         'is_sale',
         'discount_percent',
         'original_price',
+        'sale_quota',
+        'options_data',
         'is_active',
     ];
 
@@ -44,10 +48,12 @@ class Product extends Model
         'discount_percent'   => 'integer',
         'original_price'     => 'float',
         'tutup_po'           => 'datetime',
+        'open_date'          => 'date',
         'estimated_shipment' => 'date',
         'min_dp_percent'     => 'integer',
         'payment_stages'     => 'array',
         'thumbnails'         => 'array',
+        'options_data'       => 'array',
         'termin_count'       => 'integer',
         'stock_quota'        => 'integer',
     ];
@@ -100,11 +106,10 @@ class Product extends Model
         if ($this->status === 'ready_stock') {
             return false;
         }
-        if ($this->batch?->isClosed()) {
-            return true;
+        if ($this->tutup_po) {
+            return now()->greaterThanOrEqualTo($this->tutup_po);
         }
-        $effectiveClose = $this->effective_tutup_po;
-        if ($effectiveClose && now()->greaterThanOrEqualTo($effectiveClose)) {
+        if ($this->batch?->isClosed()) {
             return true;
         }
         return false;
@@ -138,8 +143,9 @@ class Product extends Model
                 ->where('tutup_po', '<=', $now)
                 ->update(['status' => 'closed_po']);
 
-            // 3. Tutup produk pre_order yang batch-nya sudah berstatus closed
+            // 3. Tutup produk pre_order tanpa tutup_po mandiri yang batch-nya sudah berstatus closed
             static::where('status', 'pre_order')
+                ->whereNull('tutup_po')
                 ->whereHas('batch', function ($bq) use ($now) {
                     $bq->where('status', 'closed')
                        ->orWhere(function ($sq) use ($now) {

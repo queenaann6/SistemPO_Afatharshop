@@ -92,6 +92,7 @@ import {
   nowStamp,
   num,
   orderOutstanding,
+  orderPaid,
   orderPatchToServer,
   orderStage,
   poClosingToday,
@@ -437,7 +438,15 @@ export default function PurchasingDashboard({
   }, []);
 
   /* ---------------------------------------------------------------- derived */
-  const pendingAcc = useMemo(() => orders.filter((o) => o.marketingStatus === MKT.PENDING), [orders]);
+  const pendingAcc = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.marketingStatus === MKT.PENDING ||
+          ['PENDING', 'MENUNGGU', 'MENUNGGU ACC'].includes(String(o.marketingStatus || '').toUpperCase())
+      ),
+    [orders]
+  );
   const marketingPR = useMemo(
     () => paymentRequests.filter((r) => r.status === PREQ.REVIEW_MKT),
     [paymentRequests]
@@ -473,13 +482,55 @@ export default function PurchasingDashboard({
           if (o.produk && p.title && String(o.produk).trim().toLowerCase() === String(p.title).trim().toLowerCase()) return true;
           return false;
         });
-        const quota = sumBy(p.variants, (v) => v.quota);
-        const used = sumBy(p.variants, (v) => v.used);
+
+        const orderedQtyByVariantId = {};
+        const orderedQtyByLabel = {};
+        list.forEach((o) => {
+          const metaItems = Array.isArray(o._projectMeta?.items) && o._projectMeta.items.length
+            ? o._projectMeta.items
+            : null;
+          if (metaItems) {
+            metaItems.forEach((it) => {
+              const q = num(it.qty);
+              if (it.variantId) {
+                const k = String(it.variantId);
+                orderedQtyByVariantId[k] = (orderedQtyByVariantId[k] || 0) + q;
+              }
+              if (it.variant) {
+                const lk = String(it.variant).trim().toLowerCase();
+                orderedQtyByLabel[lk] = (orderedQtyByLabel[lk] || 0) + q;
+              }
+            });
+          } else {
+            const q = num(o.qty);
+            if (o.variantId) {
+              const k = String(o.variantId);
+              orderedQtyByVariantId[k] = (orderedQtyByVariantId[k] || 0) + q;
+            }
+            if (o.variant) {
+              const lk = String(o.variant).trim().toLowerCase();
+              orderedQtyByLabel[lk] = (orderedQtyByLabel[lk] || 0) + q;
+            }
+          }
+        });
+
+        const syncedVariants = (p.variants || []).map((v) => {
+          const fromVid = orderedQtyByVariantId[String(v.id)] || 0;
+          const lbl = variantLabel(v).trim().toLowerCase();
+          const fromLbl = orderedQtyByLabel[lbl] || 0;
+          const usedQty = Math.max(num(v.used), fromVid || fromLbl);
+          return { ...v, used: usedQty };
+        });
+
+        const quota = sumBy(syncedVariants, (v) => v.quota);
+        const used = sumBy(syncedVariants, (v) => v.used);
         return {
           ...p,
+          variants: syncedVariants,
           invoiceCount: list.length,
           qtySold: sumBy(list, (o) => o.qty),
           omzet: sumBy(list, (o) => o.subtotal),
+          paid: sumBy(list, (o) => orderPaid(o)),
           piutang: sumBy(list, (o) => orderOutstanding(o)),
           quota,
           used,
@@ -792,6 +843,16 @@ export default function PurchasingDashboard({
         tone: 'amber',
         onClick: () => setActiveMenu('acc_pesanan')
       })),
+      ...mitra
+        .filter((m) => !m.active)
+        .slice(0, 5)
+        .map((m) => ({
+          id: `mitra-acc-${m.id}`,
+          title: `Mitra baru menunggu ACC: ${m.name}`,
+          sub: `${m.level || 'Mitra'} · ${m.email || ''}`,
+          tone: 'amber',
+          onClick: () => setActiveMenu('mitra')
+        })),
       ...marketingPR.slice(0, 4).map((r) => ({
         id: `pr-${r.id}`,
         title: `${r.code} perlu review purchasing`,
@@ -803,7 +864,7 @@ export default function PurchasingDashboard({
         }
       }))
     ],
-    [closingPo, pendingAcc, marketingPR]
+    [closingPo, pendingAcc, marketingPR, mitra]
   );
 
   const menus = useMemo(
@@ -829,11 +890,11 @@ export default function PurchasingDashboard({
         group: 'katalog',
         label: 'Katalog & Vendor',
         children: [
-          { id: 'produk', label: 'Katalog Produk PO', title: 'Katalog Produk Pre-Order', icon: 'box' },
-          { id: 'batch', label: 'Batch PO', title: 'Manajemen Batch Pre-Order', icon: 'clock' },
           { id: 'kategori', label: 'Kategori Produk', title: 'Master Kategori Produk', icon: 'filter' },
-          { id: 'brand', label: 'Brand Vendor', title: 'Master Brand & Diskon Mitra', icon: 'shield' },
-          { id: 'supplier', label: 'Supplier Pabrik', title: 'Master Supplier Pabrik', icon: 'truck' }
+          { id: 'supplier', label: 'Supplier Pabrik', title: 'Master Supplier Pabrik', icon: 'truck' },
+          { id: 'brand', label: 'Brand', title: 'Master Brand & Diskon Mitra', icon: 'shield' },
+          { id: 'batch', label: 'Batch PO', title: 'Manajemen Batch Pre-Order', icon: 'clock' },
+          { id: 'produk', label: 'Katalog Produk PO', title: 'Katalog Produk Pre-Order', icon: 'box' }
         ]
       },
       {
@@ -877,7 +938,7 @@ export default function PurchasingDashboard({
       { id: 'ekspor_laporan', label: 'Ekspor Laporan', title: 'Unduh Laporan Lengkap (Excel)', icon: 'download' },
       { id: 'pengaturan_akun', label: 'Pengaturan Akun', title: 'Pengaturan Profil & Keamanan', icon: 'settings' }
     ],
-    [pendingAcc.length, marketingPR.length]
+    [pendingAcc.length, marketingPR.length, mitra]
   );
 
   /* --------------------------------------------------------------- handlers */
@@ -1189,13 +1250,14 @@ export default function PurchasingDashboard({
     toast('Item ditambahkan ke daftar pesanan.');
   };
 
-  const submitDrafts = () => {
+  const submitDrafts = async () => {
     if (!draftList.length) return toast('Daftar item masih kosong.', 'error');
     const maxInv = orders.reduce(
       (max, o) => Math.max(max, Number(String(o.invoice).replace(/\D/g, '')) || 0),
       1000
     );
-    const created = draftList.map((item, i) => {
+    const currentDrafts = [...draftList];
+    const created = currentDrafts.map((item, i) => {
       const p = products.find((x) => x.id === item.produkId);
       const m = mitra.find((x) => x.id === item.mitraId);
       const b = brands.find((x) => x.name === p?.brand);
@@ -1273,26 +1335,7 @@ export default function PurchasingDashboard({
       };
     });
 
-    commitOrders((prev) => [...created, ...prev]);
-    commitProducts((prev) =>
-      prev.map((p) => {
-        const items = created.filter((c) => c.produkId === p.id);
-        if (!items.length) return p;
-        return {
-          ...p,
-          variants: p.variants.map((v) => {
-            const qty = sumBy(items.filter((c) => c.variantId === v.id), (c) => c.qty);
-            return qty ? { ...v, used: num(v.used) + qty } : v;
-          })
-        };
-      })
-    );
-    setDraftList([]);
-    toast(`${created.length} pesanan berhasil diterbitkan.`);
-    setActiveMenu('pesanan');
-
-    // Sinkronkan ke API backend secara asinkron
-    Promise.allSettled(
+    const results = await Promise.allSettled(
       created.map(async (item) => {
         const addonTotal = (item.addon || 0) * item.qty;
         const netFee = addonTotal - (item.discountNominal || 0);
@@ -1320,43 +1363,70 @@ export default function PurchasingDashboard({
           }]
         };
         const res = await api.management.createOrder(payload);
-        const srv = res?.data;
-        if (srv?.id) {
-          const srvInv = srv.invoice || {};
-          const insts = Array.isArray(srvInv.installments) ? srvInv.installments : [];
-          const dpInst = insts.find((x) => x.sequence === 1 || String(x.type || '').toLowerCase().includes('dp'));
-          const pelInst = insts.slice().reverse().find((x) => x.sequence > 1 || String(x.type || '').toLowerCase().includes('lunas'));
-          const instMap = {};
-          insts.forEach((x) => {
-            if (x.id && x.type) instMap[String(x.type).toLowerCase()] = x.id;
-            if (x.id && x.sequence) instMap[`stage-${x.sequence}`] = x.id;
-          });
-          commitOrders((prev) =>
-            prev.map((o) =>
-              o.invoice === item.invoice
-                ? {
-                    ...o,
-                    id: srv.id,
-                    backendId: srv.id,
-                    invoice: srv.order_number || o.invoice,
-                    orderNo: srv.order_number || o.invoice,
-                    invoiceId: srv.invoice_id ?? srvInv.id ?? null,
-                    invoiceNumber: srv.invoice_number || srvInv.invoice_number || '',
-                    dpInstallmentId: dpInst?.id ?? null,
-                    pelunasanInstallmentId: pelInst?.id ?? null,
-                    installmentIds: instMap
-                  }
-                : o
-            )
-          );
-        }
+        return { localItem: item, srv: res?.data };
       })
-    ).then((results) => {
-      const failed = results.filter((r) => r.status === 'rejected');
-      if (failed.length) {
-        toast(`${failed.length} pesanan manual gagal tersimpan ke server.`, 'error');
+    );
+
+    const succeeded = [];
+    const failed = [];
+    results.forEach((r, idx) => {
+      if (r.status === 'fulfilled' && r.value?.srv) {
+        succeeded.push(r.value);
+      } else {
+        failed.push({ draft: currentDrafts[idx], reason: r.reason?.message || 'Gagal terhubung ke server' });
       }
     });
+
+    if (succeeded.length > 0) {
+      const serverVariantUsed = {};
+      const mappedSucceeded = succeeded.map(({ localItem, srv }) => {
+        const mappedCore = projectOrderToCore(
+          mapOrderToProjectOrder(srv, currentUser || {}),
+          { currentUser, seedMitra: mitra, products: productsProp || seed.products }
+        );
+        (srv.items || []).forEach((it) => {
+          if (it.variant?.id && it.variant.used !== undefined) {
+            serverVariantUsed[String(it.variant.id)] = num(it.variant.used);
+          }
+        });
+        return {
+          ...localItem,
+          ...mappedCore,
+          id: srv.id || mappedCore.id,
+          backendId: srv.id ?? mappedCore.backendId,
+          invoice: srv.order_number || mappedCore.invoice || localItem.invoice,
+          orderNo: srv.order_number || localItem.invoice
+        };
+      });
+
+      commitOrders((prev) => [...mappedSucceeded, ...prev]);
+      commitProducts((prev) =>
+        prev.map((p) => {
+          const itemsForProduct = succeeded.filter(({ localItem }) => localItem.produkId === p.id);
+          if (!itemsForProduct.length) return p;
+          return {
+            ...p,
+            variants: p.variants.map((v) => {
+              const srvUsed = serverVariantUsed[String(v.id)] ?? serverVariantUsed[String(dbId(v.id))];
+              if (srvUsed !== undefined) {
+                return { ...v, used: srvUsed };
+              }
+              const qty = sumBy(itemsForProduct.filter(({ localItem }) => localItem.variantId === v.id), ({ localItem }) => localItem.qty);
+              return qty ? { ...v, used: num(v.used) + qty } : v;
+            })
+          };
+        })
+      );
+      toast(`${succeeded.length} pesanan berhasil diterbitkan dan stok disinkronkan.`);
+    }
+
+    if (failed.length > 0) {
+      setDraftList(failed.map((f) => f.draft));
+      toast(`${failed.length} pesanan manual gagal tersimpan ke server: ${failed[0].reason}`, 'error');
+    } else {
+      setDraftList([]);
+      setActiveMenu('pesanan');
+    }
   };
 
   const buildProductOptions = (form, baseOptions) => {
@@ -1435,6 +1505,7 @@ export default function PurchasingDashboard({
       }
       seenSkus.add(candidate.toUpperCase());
 
+      const vQuota = v.quota != null && v.quota !== '' ? num(v.quota) : (v.stock != null && v.stock !== '' ? num(v.stock) : 0);
       return {
         ...v,
         id: v.id || uid('v'),
@@ -1445,8 +1516,8 @@ export default function PurchasingDashboard({
         hpp: num(v.hpp) || 0,
         price: num(v.price) || 0,
         addon: num(v.addon) || 0,
-        quota: num(v.quota ?? v.stock) || 10,
-        stock: num(v.quota ?? v.stock) || 10,
+        quota: vQuota,
+        stock: vQuota,
         is_active: v.is_active !== undefined ? !!v.is_active : true
       };
     });
@@ -1460,6 +1531,10 @@ export default function PurchasingDashboard({
       : basePrice;
 
     const computedStatus = actionType === 'open' ? 'open' : actionType === 'scheduled' ? 'upcoming' : 'draft';
+    const cleanSeries = String(f.series ?? '').trim();
+    const cleanMaterial = String(f.material_detail ?? f.materialDetail ?? '').trim();
+    const cleanReadyEstimate = String(f.readyEstimate ?? f.estimated_shipment ?? '').trim();
+    const cleanSaleQuota = f.saleQuota !== undefined && f.saleQuota !== null && String(f.saleQuota).trim() !== '' ? String(f.saleQuota).trim() : '';
 
     const payload = {
       title: f.title,
@@ -1468,32 +1543,37 @@ export default function PurchasingDashboard({
       brand_id: f.brand_id || undefined,
       category: f.category,
       category_id: f.category_id || undefined,
-      series: f.series || '',
+      series: cleanSeries,
+      rawSeries: cleanSeries,
       batch: f.batch || '',
       po_batch_id: f.po_batch_id || undefined,
       price: basePrice,
       image: f.image || current?.image || '',
-      image2: f.image2 || undefined,
-      image3: f.image3 || undefined,
-      image4: f.image4 || undefined,
-      image5: f.image5 || undefined,
-      image6: f.image6 || undefined,
+      image2: f.image2 || '',
+      image3: f.image3 || '',
+      image4: f.image4 || '',
+      image5: f.image5 || '',
+      image6: f.image6 || '',
       thumbnails: f.thumbnails || [f.image, f.image2, f.image3, f.image4, f.image5, f.image6].filter(Boolean),
       reelUrl: f.reelUrl || '',
+      videoUrl: f.reelUrl || '',
       isSale,
       is_sale: isSale,
       discountPercent,
       discount_percent: discountPercent,
       originalPrice,
       original_price: originalPrice,
-      saleQuota: f.saleQuota,
+      saleQuota: cleanSaleQuota,
       saleBadgeText: f.saleBadgeText,
       openDate: f.openDate || '',
       closeDate: f.closeDate,
       closeTime: f.closeTime || '',
-      readyEstimate: f.readyEstimate,
+      readyEstimate: cleanReadyEstimate || '-',
+      shipmentIso: /^\d{4}-\d{2}-\d{2}$/.test(cleanReadyEstimate) ? cleanReadyEstimate : null,
+      estimatedShipmentText: cleanReadyEstimate || null,
       description: f.description,
-      material_detail: f.material_detail || f.materialDetail || '',
+      material_detail: cleanMaterial,
+      materialDetail: cleanMaterial,
       dpPct: stages[0].pct,
       pelunasanDueDate: stages[stages.length - 1].date || '',
       paymentStages: stages,
@@ -1513,31 +1593,35 @@ export default function PurchasingDashboard({
       brand_id: f.brand_id || undefined,
       category: f.category,
       category_id: f.category_id || undefined,
-      batch: f.batch || undefined,
-      po_batch_id: f.po_batch_id || undefined,
-      series: f.series || undefined,
+      batch: f.batch || '',
+      po_batch_id: f.po_batch_id ?? null,
+      series: cleanSeries || null,
       price: basePrice,
       image: f.image || current?.image || '',
-      image2: f.image2 || undefined,
-      image3: f.image3 || undefined,
-      image4: f.image4 || undefined,
-      image5: f.image5 || undefined,
-      image6: f.image6 || undefined,
-      reel_url: f.reelUrl || f.reel_url || undefined,
+      image2: f.image2 || null,
+      image3: f.image3 || null,
+      image4: f.image4 || null,
+      image5: f.image5 || null,
+      image6: f.image6 || null,
+      reel_url: f.reelUrl || f.reel_url || null,
       thumbnails: f.thumbnails || [f.image, f.image2, f.image3, f.image4, f.image5, f.image6].filter(Boolean),
       is_sale: isSale,
       discount_percent: discountPercent,
       original_price: originalPrice,
-      status: computedStatus === 'open' ? 'pre_order' : computedStatus,
+      sale_quota: cleanSaleQuota || null,
+      status: actionType === 'open' || computedStatus === 'open' ? 'pre_order' : 'pre_order',
+      is_active: actionType !== 'draft',
+      open_date: f.openDate || null,
       tutup_po: f.closeDate ? `${f.closeDate} ${f.closeTime || '23:59'}` : null,
-      estimated_shipment: f.readyEstimate,
+      estimated_shipment: cleanReadyEstimate || null,
       description: f.description,
-      material_detail: f.material_detail || f.materialDetail || '',
+      material_detail: cleanMaterial,
       min_dp_percent: stages[0].pct,
       payment_stages: stages,
       paymentStages: stages,
       termin_count: stages.length,
       terminCount: stages.length,
+      options: payload.options,
       stock_quota: variants.reduce((sum, v) => sum + Math.max(0, num(v.quota ?? v.stock)), 0),
       variants: variants.map((v) => ({
         id: typeof v.id === 'number' ? v.id : undefined,
@@ -1545,7 +1629,7 @@ export default function PurchasingDashboard({
         size: v.size,
         color: v.color,
         sku: v.sku,
-        stock: num(v.quota ?? v.stock) || 10,
+        stock: num(v.quota ?? v.stock),
         price: num(v.price) || basePrice,
         addon: num(v.addon) || 0,
         hpp: num(v.hpp) || 0,
@@ -1563,8 +1647,49 @@ export default function PurchasingDashboard({
         return serverFail(err, `Menyimpan produk ${f.title}`);
       }
       const updatedData = updatedRes?.data;
-      const updatedVariants = Array.isArray(updatedData?.variants) ? updatedData.variants : variants;
-      commitProducts((prev) => prev.map((p) => (p.id === current.id ? { ...p, ...payload, variants: updatedVariants } : p)));
+      const updatedVariants = Array.isArray(updatedData?.variants)
+        ? updatedData.variants.map((sv) => ({
+            ...sv,
+            quota: num(sv.quota ?? sv.stock),
+            stock: num(sv.stock ?? sv.quota),
+            used: num(sv.used)
+          }))
+        : variants;
+      const resolvedStatus =
+        updatedData?.status === 'closed_po' || updatedData?.status === 'closed' || updatedData?.isClosedPO || updatedData?.is_closed
+          ? 'closed'
+          : updatedData?.status === 'ready_stock'
+          ? 'ready_stock'
+          : actionType === 'open'
+          ? 'open'
+          : payload.status;
+      commitProducts((prev) =>
+        prev.map((p) =>
+          p.id === current.id
+            ? {
+                ...p,
+                ...payload,
+                status: resolvedStatus,
+                isClosedPO: resolvedStatus === 'closed',
+                is_closed: resolvedStatus === 'closed',
+                batch: updatedData?.batch ?? payload.batch,
+                brand_id: updatedData?.brand_id ?? payload.brand_id ?? p.brand_id,
+                category_id: updatedData?.category_id ?? payload.category_id ?? p.category_id,
+                po_batch_id: updatedData?.po_batch_id !== undefined ? updatedData.po_batch_id : (payload.po_batch_id ?? null),
+                openDate: updatedData?.open_date || payload.openDate,
+                closeDate: updatedData?.close_date || payload.closeDate,
+                closeTime: updatedData?.close_time || payload.closeTime,
+                tutup_po: updatedData?.tutup_po || payload.closeDate,
+                readyEstimate: updatedData?.estimated_shipment || payload.readyEstimate,
+                shipmentIso: updatedData?.shipment_iso ?? payload.shipmentIso,
+                estimatedShipmentText: updatedData?.estimated_shipment_text ?? payload.estimatedShipmentText,
+                saleQuota: updatedData?.sale_quota ?? payload.saleQuota,
+                options: updatedData?.options || payload.options,
+                variants: updatedVariants
+              }
+            : p
+        )
+      );
       toast(`Produk ${f.title} berhasil diperbarui.`);
       setProductModal(null);
       return;
@@ -2724,6 +2849,7 @@ export default function PurchasingDashboard({
 
   const saveTeam = async (e) => {
     e.preventDefault();
+    if (me.role !== 'owner') return toast('Kelola akun Tim Admin hanya dapat dilakukan oleh Owner.', 'error');
     const f = teamModal.form;
     if (!f.name?.trim() || !f.email?.trim()) return toast('Nama dan email wajib diisi.', 'error');
     if (f.role === 'owner') return toast('Peran owner hanya dapat dibuat dari portal owner.', 'error');
@@ -2791,6 +2917,7 @@ export default function PurchasingDashboard({
   };
 
   const toggleTeam = async (u) => {
+    if (me.role !== 'owner') return toast('Menonaktifkan akun Tim Admin hanya dapat dilakukan oleh Owner.', 'error');
     if (u.role === 'owner') return toast('Akun owner tidak dapat dinonaktifkan dari portal purchasing.', 'error');
     if (u.id === me.id) return toast('Tidak dapat menonaktifkan akun sendiri.', 'error');
     const targetId = dbId(u);
@@ -2805,6 +2932,7 @@ export default function PurchasingDashboard({
   };
 
   const deleteTeam = (u) => {
+    if (me.role !== 'owner') return toast('Menghapus akun Tim Admin hanya dapat dilakukan oleh Owner.', 'error');
     if (u.role === 'owner') return toast('Akun owner tidak dapat dihapus.', 'error');
     if (u.id === me.id || u.email === me.email) return toast('Tidak dapat menghapus akun sendiri yang sedang aktif.', 'error');
     setConfirmModal({
@@ -2925,11 +3053,11 @@ export default function PurchasingDashboard({
 
       const o = orders.find((x) => x.invoice === f.invoice);
       if (!o) return toast('Invoice tidak ditemukan.', 'error');
-      const statusKey = { DP: 'dpStatus', Pelunasan: 'pelunasanStatus', Ongkir: 'ongkirStatus' }[f.kind];
-      const proofKey = { DP: 'dpProof', Pelunasan: 'pelunasanProof', Ongkir: 'ongkirProof' }[f.kind];
-      const paymentIdKey = { DP: 'dpPaymentId', Pelunasan: 'pelunasanPaymentId', Ongkir: 'ongkirPaymentId' }[f.kind];
-      const bankKey = { DP: 'dpBank', Pelunasan: 'pelunasanBank', Ongkir: 'ongkirBank' }[f.kind];
-      const noteKey = { DP: 'dpNote', Pelunasan: 'pelunasanNote', Ongkir: 'ongkirNote' }[f.kind];
+      const statusKey = { DP: 'dpStatus', 'DP 2': 'dp2Status', Pelunasan: 'pelunasanStatus', Ongkir: 'ongkirStatus' }[f.kind];
+      const proofKey = { DP: 'dpProof', 'DP 2': 'dp2Proof', Pelunasan: 'pelunasanProof', Ongkir: 'ongkirProof' }[f.kind];
+      const paymentIdKey = { DP: 'dpPaymentId', 'DP 2': 'dp2PaymentId', Pelunasan: 'pelunasanPaymentId', Ongkir: 'ongkirPaymentId' }[f.kind];
+      const bankKey = { DP: 'dpBank', 'DP 2': 'dp2Bank', Pelunasan: 'pelunasanBank', Ongkir: 'ongkirBank' }[f.kind];
+      const noteKey = { DP: 'dpNote', 'DP 2': 'dp2Note', Pelunasan: 'pelunasanNote', Ongkir: 'ongkirNote' }[f.kind];
 
       const orderNumericId = dbId(o) || (Number.isInteger(o.backendId) ? o.backendId : null);
       let payRes = null;
@@ -2939,8 +3067,14 @@ export default function PurchasingDashboard({
           invoice_number: o.invoiceNumber || '',
           order_number: o.invoice,
           installment_id:
-            f.kind === 'DP' ? o.dpInstallmentId || null : f.kind === 'Pelunasan' ? o.pelunasanInstallmentId || null : null,
-          stage: f.kind.toLowerCase(),
+            f.kind === 'DP'
+              ? o.dpInstallmentId || null
+              : f.kind === 'DP 2'
+              ? o.dp2InstallmentId || o.installmentIds?.cicilan_1 || null
+              : f.kind === 'Pelunasan'
+              ? o.pelunasanInstallmentId || null
+              : null,
+          stage: f.kind === 'DP 2' ? 'cicilan' : f.kind.toLowerCase(),
           amount: nominal,
           bank_account_id: dbId(bank) || bank?.backendId || null,
           bank_name: bank?.bank || '',
@@ -3128,11 +3262,22 @@ export default function PurchasingDashboard({
       form: {
         title: p.title,
         brand: p.brand,
+        brand_id: p.brand_id || undefined,
         category: p.category,
+        category_id: p.category_id || undefined,
+        batch: p.batch || '',
+        po_batch_id: p.po_batch_id || undefined,
+        series: p.rawSeries !== undefined ? p.rawSeries : (p.series || ''),
+        rawSeries: p.rawSeries !== undefined ? p.rawSeries : (p.series || ''),
+        materialDetail: p.materialDetail || p.material_detail || '',
+        material_detail: p.material_detail || p.materialDetail || '',
+        saleQuota: p.saleQuota != null ? p.saleQuota : '',
         openDate: p.openDate || '',
         closeDate: p.closeDate,
         closeTime: p.closeTime || '',
         readyEstimate: p.readyEstimate,
+        shipmentIso: p.shipmentIso || null,
+        estimatedShipmentText: p.estimatedShipmentText || null,
         description: p.description,
         image: p.image || '',
         image2: p.image2 || p.thumbnails?.[1] || '',
@@ -3219,6 +3364,9 @@ export default function PurchasingDashboard({
     orders.forEach((o) => {
       if (o.dpStatus === PAY.MENUNGGU) {
         rows.push({ key: `${o.invoice}-DP`, invoice: o.invoice, mitra: o.mitraName, kind: 'DP', amount: o.dpNominal, proof: o.dpProof, date: o.date, by: o.createdBy });
+      }
+      if (o.hasDp2 && o.dp2Status === PAY.MENUNGGU) {
+        rows.push({ key: `${o.invoice}-DP2`, invoice: o.invoice, mitra: o.mitraName, kind: 'DP 2', amount: o.dp2Nominal, proof: o.dp2Proof, date: o.date, by: o.createdBy });
       }
       if (o.pelunasanStatus === PAY.MENUNGGU) {
         rows.push({ key: `${o.invoice}-Pelunasan`, invoice: o.invoice, mitra: o.mitraName, kind: 'Pelunasan', amount: o.pelunasanNominal, proof: o.pelunasanProof, date: o.date, by: o.createdBy });
@@ -3515,6 +3663,7 @@ export default function PurchasingDashboard({
             setMitraDetailId={setMitraDetailId}
             toggleMitra={toggleMitra}
             deleteMitra={deleteMitra}
+            canDeleteMitra={me.role === 'owner'}
           />
         )}
 
@@ -3525,6 +3674,7 @@ export default function PurchasingDashboard({
             setTeamModal={setTeamModal}
             toggleTeam={toggleTeam}
             deleteTeam={deleteTeam}
+            canManageTeam={me.role === 'owner'}
           />
         )}
 

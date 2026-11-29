@@ -11,6 +11,9 @@ export default function MitraOrdersTab({
   currentUser,
   poBatches = [],
   orders: customOrders,
+  products = [],
+  brands = [],
+  resetSignal = 0,
   adminBankAccounts = [],
   adminCouriers = [],
   onUpdateOrder
@@ -26,8 +29,18 @@ export default function MitraOrdersTab({
   // Gunakan pesanan aktual mitra (customOrders)
   const combinedOrders = useMemo(() => customOrders || [], [customOrders]);
 
+  useEffect(() => {
+    if (resetSignal > 0) {
+      setSelectedOrder(null);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('afathar_mitra_selected_order_no');
+      }
+    }
+  }, [resetSignal]);
+
   // Pulihkan detail pesanan yang sedang dibuka setelah halaman di-refresh
   useEffect(() => {
+    if (resetSignal > 0 && !selectedOrder) return;
     if (typeof window === 'undefined' || selectedOrder || !combinedOrders.length) return;
     const savedOrderKey = localStorage.getItem('afathar_mitra_selected_order_no');
     if (!savedOrderKey) return;
@@ -109,6 +122,8 @@ export default function MitraOrdersTab({
         onUploadPayment={onUploadPayment}
         onPayWithDeposit={onPayWithDeposit}
         currentUser={currentUser}
+        products={products}
+        brands={brands}
         isClosedPOProp={isClosedPO}
         adminBankAccounts={adminBankAccounts}
         adminCouriers={adminCouriers}

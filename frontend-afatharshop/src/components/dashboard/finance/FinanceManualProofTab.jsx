@@ -32,7 +32,7 @@ export default function FinanceManualProofTab({
   copyText = () => {},
   toast = () => {}
 }) {
-  const statusKey = { DP: 'dpStatus', Pelunasan: 'pelunasanStatus', Ongkir: 'ongkirStatus' }[proofForm.kind];
+  const statusKey = { DP: 'dpStatus', 'DP 2': 'dp2Status', Pelunasan: 'pelunasanStatus', Ongkir: 'ongkirStatus' }[proofForm.kind];
 
   return (
     <>
@@ -85,6 +85,8 @@ export default function FinanceManualProofTab({
                     const suggested =
                       nextKind === 'DP'
                         ? o?.dpNominal
+                        : nextKind === 'DP 2'
+                        ? o?.dp2Nominal
                         : nextKind === 'Pelunasan'
                         ? o?.pelunasanNominal
                         : nextKind === 'Ongkir'
@@ -98,7 +100,7 @@ export default function FinanceManualProofTab({
                     }));
                   }}
                 >
-                  {['DP', 'Pelunasan', 'Ongkir', 'Deposit'].map((kind) => (
+                  {['DP', 'DP 2', 'Pelunasan', 'Ongkir', 'Deposit'].map((kind) => (
                     <option key={kind} value={kind}>
                       {kind}
                     </option>
@@ -117,6 +119,8 @@ export default function FinanceManualProofTab({
                     const suggested =
                       proofForm.kind === 'DP'
                         ? o?.dpNominal
+                        : proofForm.kind === 'DP 2'
+                        ? o?.dp2Nominal
                         : proofForm.kind === 'Pelunasan'
                         ? o?.pelunasanNominal
                         : o?.ongkir;
@@ -134,6 +138,7 @@ export default function FinanceManualProofTab({
                       return isMitraMatch && orderStage(o) !== 'ditolak';
                     })
                     .filter((o) => !statusKey || o[statusKey] !== PAY.ACC)
+                    .filter((o) => proofForm.kind !== 'DP 2' || o.hasDp2 || (Number(o.dp2Nominal) || 0) > 0)
                     .map((o) => (
                       <option key={o.invoice} value={o.invoice}>
                         {o.invoice} - {o.produk} - sisa {rp(orderOutstanding(o))}

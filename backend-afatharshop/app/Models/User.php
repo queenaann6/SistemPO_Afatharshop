@@ -34,6 +34,10 @@ class User extends Authenticatable implements JWTSubject
         'avatar',
         'deposit_balance',
         'city',
+        'gender',
+        'birth_date',
+        'account_type',
+        'language',
         'is_active',
     ];
 
@@ -55,6 +59,7 @@ class User extends Authenticatable implements JWTSubject
             'password'          => 'hashed',
             'is_active'         => 'boolean',
             'deposit_balance'   => 'float',
+            'birth_date'        => 'date:Y-m-d',
         ];
     }
 

@@ -20,7 +20,8 @@ export default function PurchasingMitraTab({
   mitraRows = [],
   setMitraDetailId = () => {},
   toggleMitra = () => {},
-  deleteMitra = () => {}
+  deleteMitra = () => {},
+  canDeleteMitra = false
 }) {
   const pendingMitra = mitraRows.filter((m) => !m.active);
   const sortedRows = [...mitraRows].sort((a, b) => Number(a.active) - Number(b.active));
@@ -119,13 +120,15 @@ export default function PurchasingMitraTab({
                     >
                       {m.active ? 'Nonaktifkan' : 'ACC / Aktifkan'}
                     </Button>
-                    <Button
-                      size="xs"
-                      variant="danger"
-                      onClick={() => deleteMitra(m)}
-                    >
-                      Hapus
-                    </Button>
+                    {canDeleteMitra && (
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        onClick={() => deleteMitra(m)}
+                      >
+                        Hapus
+                      </Button>
+                    )}
                   </div>
                 </td>
               </tr>

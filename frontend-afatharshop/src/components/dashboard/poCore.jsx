@@ -473,11 +473,12 @@ export const orderPatchToServer = (patch = {}) => {
   put('received_at', patch.receivedAt);
   if (patch.notes !== undefined) body.notes = patch.notes ?? '';
   put('dpStatus', patch.dpStatus);
+  put('dp2Status', patch.dp2Status);
   put('pelunasanStatus', patch.pelunasanStatus);
   put('ongkirStatus', patch.ongkirStatus);
   put('addressConfirmed', patch.addressConfirmed);
   put('addressSubmitted', patch.addressSubmitted);
-  put('note', patch.note || patch.rejectionNote || patch.dpNote || patch.pelunasanNote || patch.marketingNote);
+  put('note', patch.note || patch.rejectionNote || patch.dpNote || patch.dp2Note || patch.pelunasanNote || patch.marketingNote);
 
   return body;
 };
@@ -526,7 +527,7 @@ export const orderStage = (o) => {
   if (effectiveProd(o) !== PROD.READY) return 'produksi';
   if (!hasConfirmedAddress(o)) return 'alamat';
   if (!num(o.ongkir)) return 'ongkir';
-  if (!isPaid(o.pelunasanStatus) || !isPaid(o.ongkirStatus)) return 'pelunasan';
+  if ((o.hasDp2 && !isPaid(o.dp2Status)) || !isPaid(o.pelunasanStatus) || !isPaid(o.ongkirStatus)) return 'pelunasan';
   if (!o.resi) return 'kirim';
   if (o.shipStatus !== SHIP.DITERIMA) return 'dikirim';
   return 'selesai';
@@ -535,6 +536,7 @@ export const orderStage = (o) => {
 export const orderValue = (o) => num(o?.subtotal);
 export const orderPaid = (o) =>
   (isPaid(o?.dpStatus) ? num(o?.dpNominal) : 0) +
+  (o?.hasDp2 && isPaid(o?.dp2Status) ? num(o?.dp2Nominal) : 0) +
   (isPaid(o?.pelunasanStatus) ? num(o?.pelunasanNominal) : 0) +
   (isPaid(o?.ongkirStatus) ? num(o?.ongkir) : 0);
 export const orderOutstanding = (o) =>
@@ -551,10 +553,17 @@ export const nextAction = (o) => {
   if (st === 'produksi') return { who: 'Purchasing', label: 'Update produksi → Set Ready', tone: 'violet' };
   if (st === 'alamat') return { who: 'Mitra', label: 'Lengkapi & konfirmasi alamat', tone: 'cyan' };
   if (st === 'ongkir') return { who: 'Finance', label: 'Input ongkir & ekspedisi', tone: 'orange' };
-  if (st === 'pelunasan')
+  if (st === 'pelunasan') {
+    if (o.hasDp2 && o.dp2Status === PAY.MENUNGGU) {
+      return { who: 'Finance', label: 'Verifikasi bukti DP 2 / Cicilan', tone: 'indigo' };
+    }
+    if (o.hasDp2 && !isPaid(o.dp2Status)) {
+      return { who: 'Mitra', label: 'Bayar DP 2 / Cicilan', tone: 'indigo' };
+    }
     return o.pelunasanStatus === PAY.MENUNGGU
       ? { who: 'Finance', label: 'Verifikasi bukti pelunasan + ongkir', tone: 'indigo' }
       : { who: 'Mitra', label: 'Bayar sisa pelunasan + ongkir', tone: 'indigo' };
+  }
   if (st === 'ongkir_bayar')
     return o.ongkirStatus === PAY.MENUNGGU
       ? { who: 'Finance', label: 'Verifikasi bukti ongkir', tone: 'orange' }

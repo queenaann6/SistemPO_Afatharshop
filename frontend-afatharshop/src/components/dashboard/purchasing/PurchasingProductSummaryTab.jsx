@@ -1,31 +1,22 @@
-import React from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Badge,
   Button,
   Card,
-  EmptyState,
+  Icon,
   MetricCard,
+  Modal,
   PageHead,
   ProgressBar,
   Select,
   TD,
   TH,
   TableWrap,
-  diffDays,
+  isBrandMatch,
   num,
   rp,
-  sumBy,
-  todayISO,
-  variantPricing
+  sumBy
 } from '../poCore';
-
-const defaultPriceRangeOf = (product) => {
-  const prices = (product?.variants || []).map((v) => variantPricing(product, v).price).filter((p) => p > 0);
-  if (!prices.length) return { min: 0, max: 0, label: rp(num(product?.price)) };
-  const min = Math.min(...prices);
-  const max = Math.max(...prices);
-  return { min, max, label: min === max ? rp(min) : `${rp(min)} – ${rp(max)}` };
-};
 
 export default function PurchasingProductSummaryTab({
   productFiltered = [],
@@ -33,65 +24,120 @@ export default function PurchasingProductSummaryTab({
   rekapBrand = 'all',
   setRekapBrand = () => {},
   brands = [],
-  priceRangeOf = defaultPriceRangeOf,
-  expandedProducts = {},
-  setExpandedProducts = () => {}
+  priceRangeOf = () => 'Rp 0'
 }) {
+  const [selectedProductId, setSelectedProductId] = useState(null);
+  const [onlyOrderedVariants, setOnlyOrderedVariants] = useState(true);
+  const [colorFilter, setColorFilter] = useState('all');
+  const [modelFilter, setModelFilter] = useState('all');
+
+  const selectedProduct = useMemo(
+    () => productFiltered.find((p) => String(p.id) === String(selectedProductId)) || null,
+    [productFiltered, selectedProductId]
+  );
+
+  const openVariantModal = (p) => {
+    setSelectedProductId(p.id);
+    setOnlyOrderedVariants(true);
+    setColorFilter('all');
+    setModelFilter('all');
+  };
+
+  const closeVariantModal = () => {
+    setSelectedProductId(null);
+  };
+
+  const modalColors = useMemo(() => {
+    if (!selectedProduct?.variants) return [];
+    return [...new Set(selectedProduct.variants.map((v) => String(v.color || '').trim()).filter(Boolean))];
+  }, [selectedProduct]);
+
+  const modalModels = useMemo(() => {
+    if (!selectedProduct?.variants) return [];
+    return [...new Set(selectedProduct.variants.map((v) => String(v.model || 'Standard').trim()).filter(Boolean))];
+  }, [selectedProduct]);
+
+  const modalVariants = useMemo(() => {
+    if (!selectedProduct?.variants) return [];
+    return selectedProduct.variants.filter((v) => {
+      const vColor = String(v.color || '').trim();
+      const vModel = String(v.model || 'Standard').trim();
+      if (colorFilter !== 'all' && vColor !== colorFilter) return false;
+      if (modelFilter !== 'all' && vModel !== modelFilter) return false;
+      if (onlyOrderedVariants && num(v.used) <= 0) return false;
+      return true;
+    });
+  }, [selectedProduct, colorFilter, modelFilter, onlyOrderedVariants]);
+
+  const totalBySubFilters = useMemo(() => {
+    if (!selectedProduct?.variants) return { total: 0, hiddenZero: 0 };
+    const matchedAll = selectedProduct.variants.filter((v) => {
+      const vColor = String(v.color || '').trim();
+      const vModel = String(v.model || 'Standard').trim();
+      if (colorFilter !== 'all' && vColor !== colorFilter) return false;
+      if (modelFilter !== 'all' && vModel !== modelFilter) return false;
+      return true;
+    });
+    return {
+      total: matchedAll.length,
+      hiddenZero: matchedAll.filter((v) => num(v.used) <= 0).length
+    };
+  }, [selectedProduct, colorFilter, modelFilter]);
+
   return (
     <>
       <PageHead
         title="Rekap Checkout per Produk"
-        desc="Akumulasi pesanan mitra per produk dan varian: qty checkout, omzet, piutang, serta pemakaian kuota."
-        badge={<Badge tone="gray">{productFiltered.length} produk</Badge>}
+        desc="Klik jumlah varian untuk melihat rincian pesanan per varian, filter stok masuk, warna, dan model."
+        badge={<Badge tone="amber">{productFiltered.length} produk</Badge>}
         actions={
           <Button variant="outline" icon="download" onClick={exportProducts}>
-            Ekspor CSV
+            Ekspor Rekap Produk
           </Button>
         }
       />
 
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
         <MetricCard
-          label="Total Qty Checkout"
-          value={`${sumBy(productFiltered, (p) => p.qtySold)} pcs`}
-          sub={`${sumBy(productFiltered, (p) => p.invoiceCount)} invoice`}
-          tone="violet"
+          label="Total Kuota PO"
+          value={`${sumBy(productFiltered, (p) => p.quota)} pcs`}
+          tone="slate"
           icon="box"
         />
         <MetricCard
-          label="Omzet Checkout"
+          label="Sudah Dipesan"
+          value={`${sumBy(productFiltered, (p) => p.used)} pcs`}
+          sub={`${sumBy(productFiltered, (p) => p.invoiceCount)} invoice`}
+          tone="amber"
+          icon="receipt"
+        />
+        <MetricCard
+          label="Omzet Masuk"
           value={rp(sumBy(productFiltered, (p) => p.omzet))}
-          sub="Setelah diskon level mitra"
           tone="emerald"
           icon="wallet"
         />
         <MetricCard
-          label="Piutang Berjalan"
-          value={rp(sumBy(productFiltered, (p) => p.piutang))}
-          sub="Belum dibayar / belum diverifikasi"
-          tone="red"
-          icon="receipt"
+          label="Sudah Dibayar"
+          value={rp(sumBy(productFiltered, (p) => p.paid))}
+          sub="terverifikasi"
+          tone="blue"
+          icon="check"
         />
         <MetricCard
-          label="Varian Hampir Habis"
-          value={productFiltered.reduce(
-            (n, p) =>
-              n +
-              p.variants.filter(
-                (v) => num(v.used) > 0 && num(v.quota) - num(v.used) <= 10
-              ).length,
-            0
-          )}
-          sub="Sisa kuota ≤ 10 pcs pada varian yang sudah ada pesanan"
-          tone="amber"
-          icon="alert"
+          label="Piutang Berjalan"
+          value={rp(sumBy(productFiltered, (p) => p.piutang))}
+          sub="sisa belum dibayar"
+          tone="red"
+          icon="clock"
         />
       </div>
 
       <Card
-        title="Rekap per Produk"
+        title="Rekap Produk PO"
+        subtitle="Klik tombol varian di setiap baris untuk membuka popup rincian seluruh varian"
         action={
-          <Select value={rekapBrand} onChange={(e) => setRekapBrand(e.target.value)} className="w-auto">
+          <Select value={rekapBrand} onChange={(e) => setRekapBrand(e.target.value)} className="w-44">
             <option value="all">Semua Brand</option>
             {brands.map((b) => (
               <option key={b.id} value={b.name}>
@@ -101,121 +147,223 @@ export default function PurchasingProductSummaryTab({
           </Select>
         }
       >
-        <TableWrap minWidth={980}>
+        <TableWrap>
           <thead className="bg-gray-50 border-b border-gray-100">
             <tr>
               <th className={TH}>Produk</th>
+              <th className={TH}>Brand</th>
               <th className={`${TH} text-right`}>Harga</th>
               <th className={`${TH} text-right`}>Invoice</th>
-              <th className={`${TH} text-right`}>Qty</th>
+              <th className={`${TH} text-right`}>Terpesan</th>
+              <th className={`${TH} text-right`}>Sisa Kuota</th>
               <th className={`${TH} text-right`}>Omzet</th>
+              <th className={`${TH} text-right`}>Dibayar</th>
               <th className={`${TH} text-right`}>Piutang</th>
-              <th className={TH}>Kuota</th>
-              <th className={TH}>Status PO</th>
-              <th className={`${TH} text-right`}>Detail</th>
+              <th className={TH}>Varian</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {productFiltered.map((p) => {
-              const d = diffDays(p.closeDate, todayISO());
+              const orderedVariantCount = (p.variants || []).filter((v) => num(v.used) > 0).length;
               return (
-                <React.Fragment key={p.id}>
-                  <tr className="hover:bg-gray-50/70">
-                    <td className={TD}>
-                      <p className="font-bold text-gray-900">{p.title}</p>
-                      <p className="text-[10px] text-gray-400">
-                        {p.brand} · {p.category}
-                      </p>
-                    </td>
-                    <td className={`${TD} text-right`}>{priceRangeOf(p).label}</td>
-                    <td className={`${TD} text-right`}>{p.invoiceCount}</td>
-                    <td className={`${TD} text-right font-semibold`}>{p.qtySold} pcs</td>
-                    <td className={`${TD} text-right font-bold text-gray-900`}>{rp(p.omzet)}</td>
-                    <td className={`${TD} text-right ${p.piutang > 0 ? 'text-rose-600 font-semibold' : 'text-gray-400'}`}>
-                      {rp(p.piutang)}
-                    </td>
-                    <td className={TD}>
-                      <div className="w-28">
-                        <ProgressBar
-                          value={p.used}
-                          max={p.quota || 1}
-                          tone={p.quota - p.used <= 10 ? 'red' : 'emerald'}
-                        />
-                        <p className="text-[10px] text-gray-400 mt-1">
-                          {p.used}/{p.quota} pcs · sisa {p.remaining}
+                <tr key={p.id} className="hover:bg-gray-50/70">
+                  <td className={TD}>
+                    <div className="flex items-center gap-2.5">
+                      <img src={p.image} alt="" className="w-9 h-9 rounded-lg object-cover shrink-0 bg-gray-100" />
+                      <div>
+                        <p className="font-semibold text-gray-900">{p.title}</p>
+                        <p className="text-[10px] text-gray-400">
+                          {p.batch || 'Tanpa Batch'} · Tutup {p.closeDate || '-'}
                         </p>
                       </div>
-                    </td>
-                    <td className={TD}>
-                      <Badge tone={p.status === 'open' ? (d <= 3 ? 'amber' : 'emerald') : 'gray'}>
-                        {p.status === 'open' ? (d < 0 ? 'Lewat tenggat' : `${d} hari lagi`) : 'Ditutup'}
-                      </Badge>
-                    </td>
-                    <td className={`${TD} text-right`}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedProducts((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
-                        }
-                        className="text-[11px] font-semibold text-sky-700 hover:underline cursor-pointer"
-                      >
-                        {expandedProducts[p.id] ? 'Tutup' : 'Varian'}
-                      </button>
-                    </td>
+                    </div>
+                  </td>
+                  <td className={TD}>
+                    <Badge tone="amber">{p.brand}</Badge>
+                  </td>
+                  <td className={`${TD} text-right font-semibold text-gray-900`}>{priceRangeOf(p)}</td>
+                  <td className={`${TD} text-right`}>{p.invoiceCount}</td>
+                  <td className={`${TD} text-right font-semibold text-amber-700`}>{p.used} pcs</td>
+                  <td className={`${TD} text-right`}>
+                    <Badge tone={p.remaining === 0 ? 'red' : p.remaining < 10 ? 'amber' : 'emerald'}>
+                      {p.remaining} pcs
+                    </Badge>
+                  </td>
+                  <td className={`${TD} text-right font-bold text-gray-900`}>{rp(p.omzet)}</td>
+                  <td className={`${TD} text-right font-semibold text-emerald-700`}>{rp(p.paid)}</td>
+                  <td className={`${TD} text-right font-semibold ${num(p.piutang) > 0 ? 'text-rose-600' : 'text-gray-400'}`}>
+                    {rp(p.piutang)}
+                  </td>
+                  <td className={TD}>
+                    <button
+                      type="button"
+                      onClick={() => openVariantModal(p)}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1 rounded-lg cursor-pointer transition"
+                    >
+                      <span>{p.variants.length} varian</span>
+                      {orderedVariantCount > 0 && (
+                        <span className="text-[10px] bg-amber-600 text-white px-1.5 py-0.2 rounded-full">
+                          {orderedVariantCount} aktif
+                        </span>
+                      )}
+                      <Icon name="eye" className="w-3 h-3" />
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+            {productFiltered.length === 0 && (
+              <tr>
+                <td colSpan={10} className="px-4 py-8 text-center text-xs text-gray-400">
+                  Belum ada data produk PO untuk filter ini.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </TableWrap>
+      </Card>
+
+      {selectedProduct && (
+        <Modal
+          title={`Detail Varian · ${selectedProduct.title}`}
+          subtitle={`${selectedProduct.brand} · ${selectedProduct.variants.length} total varian · ${selectedProduct.used}/${selectedProduct.quota} pcs terpesan`}
+          size="xl"
+          onClose={closeVariantModal}
+          footer={
+            <Button variant="outline" onClick={closeVariantModal}>
+              Tutup
+            </Button>
+          }
+        >
+          <div className="space-y-4">
+            {/* Ringkasan Keuangan & Kuota Produk */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="bg-gray-50 border border-gray-200 rounded-xl p-2.5">
+                <p className="text-[10px] font-semibold text-gray-500 uppercase">Total Pesanan</p>
+                <p className="text-sm font-bold text-gray-900 mt-0.5">{selectedProduct.used} / {selectedProduct.quota} pcs</p>
+              </div>
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                <p className="text-[10px] font-semibold text-emerald-700 uppercase">Omzet</p>
+                <p className="text-sm font-bold text-emerald-900 mt-0.5">{rp(selectedProduct.omzet)}</p>
+              </div>
+              <div className="bg-sky-50 border border-sky-200 rounded-xl p-2.5">
+                <p className="text-[10px] font-semibold text-sky-700 uppercase">Sudah Dibayar</p>
+                <p className="text-sm font-bold text-sky-900 mt-0.5">{rp(selectedProduct.paid)}</p>
+              </div>
+              <div className="bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                <p className="text-[10px] font-semibold text-rose-700 uppercase">Piutang</p>
+                <p className="text-sm font-bold text-rose-900 mt-0.5">{rp(selectedProduct.piutang)}</p>
+              </div>
+            </div>
+
+            {/* Filter Controls: Checkbox Qty > 0 + Dropdown Warna & Model */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-50/60 border border-amber-200/80 rounded-xl p-3">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-gray-800 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={onlyOrderedVariants}
+                  onChange={(e) => setOnlyOrderedVariants(e.target.checked)}
+                  className="w-4 h-4 rounded border-gray-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                />
+                <span>Hanya Varian Ada Pesanan (Qty &gt; 0)</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={colorFilter}
+                  onChange={(e) => setColorFilter(e.target.value)}
+                  className="w-40 text-xs"
+                >
+                  <option value="all">Semua Warna</option>
+                  {modalColors.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+
+                <Select
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  className="w-40 text-xs"
+                >
+                  <option value="all">Semua Model</option>
+                  {modalModels.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+
+            {onlyOrderedVariants && totalBySubFilters.hiddenZero > 0 && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200/70">
+                Menampilkan <b>{modalVariants.length}</b> varian yang memiliki pesanan (<b>{totalBySubFilters.hiddenZero}</b> varian Qty 0 disembunyikan). Hapus centang di atas untuk melihat seluruh varian.
+              </p>
+            )}
+
+            <div className="border border-gray-200 rounded-xl overflow-hidden max-h-[50vh] overflow-y-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10">
+                  <tr>
+                    <th className={TH}>Model</th>
+                    <th className={TH}>Warna</th>
+                    <th className={TH}>Size</th>
+                    <th className={TH}>SKU</th>
+                    <th className={`${TH} text-right`}>Kuota</th>
+                    <th className={`${TH} text-right`}>Dipesan (Qty)</th>
+                    <th className={`${TH} text-right`}>Sisa</th>
+                    <th className={TH}>Progress</th>
                   </tr>
-                  {expandedProducts[p.id] && (
-                    <tr className="bg-gray-50/60">
-                      <td colSpan={9} className="px-4 py-3">
-                        <div className="rounded-lg border border-gray-200 overflow-hidden bg-white">
-                          <TableWrap>
-                            <thead className="bg-white border-b border-gray-100">
-                              <tr>
-                                <th className={TH}>Warna</th>
-                                <th className={TH}>Model</th>
-                                <th className={TH}>Ukuran</th>
-                                <th className={`${TH} text-right`}>Kuota</th>
-                                <th className={`${TH} text-right`}>Terpakai</th>
-                                <th className={`${TH} text-right`}>Sisa</th>
-                                <th className={TH}>Pemakaian</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-50">
-                              {p.variants.map((v) => {
-                                const rem = num(v.quota) - num(v.used);
-                                return (
-                                  <tr key={v.id}>
-                                    <td className={TD}>{v.color}</td>
-                                    <td className={TD}>{v.model}</td>
-                                    <td className={TD}>{v.size}</td>
-                                    <td className={`${TD} text-right`}>{v.quota}</td>
-                                    <td className={`${TD} text-right`}>{v.used}</td>
-                                    <td className={`${TD} text-right font-semibold ${rem <= 0 ? 'text-rose-600' : ''}`}>
-                                      {rem}
-                                    </td>
-                                    <td className={TD}>
-                                      <ProgressBar
-                                        value={v.used}
-                                        max={v.quota || 1}
-                                        tone={rem <= 0 ? 'red' : rem <= 10 ? 'amber' : 'emerald'}
-                                        className="w-32"
-                                      />
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </TableWrap>
-                        </div>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {modalVariants.map((v) => {
+                    const rem = Math.max(0, num(v.quota) - num(v.used));
+                    const isEmpty = num(v.used) <= 0;
+                    return (
+                      <tr
+                        key={v.id || `${v.model}-${v.color}-${v.size}`}
+                        className={isEmpty ? 'opacity-45 bg-gray-50/40' : 'hover:bg-amber-50/30'}
+                      >
+                        <td className={`${TD} font-medium text-gray-800`}>{v.model || 'Standard'}</td>
+                        <td className={`${TD} font-semibold text-gray-900`}>{v.color || '-'}</td>
+                        <td className={TD}>
+                          <Badge tone="gray">{v.size || 'ALL'}</Badge>
+                        </td>
+                        <td className={`${TD} font-mono text-[10px] text-gray-500`}>{v.sku || '-'}</td>
+                        <td className={`${TD} text-right`}>{num(v.quota)}</td>
+                        <td className={`${TD} text-right font-bold ${isEmpty ? 'text-gray-400' : 'text-amber-700'}`}>
+                          {num(v.used)} pcs
+                        </td>
+                        <td className={`${TD} text-right`}>
+                          <Badge tone={rem === 0 ? 'red' : rem <= 5 ? 'amber' : 'emerald'}>
+                            {rem} pcs
+                          </Badge>
+                        </td>
+                        <td className={`${TD} w-28`}>
+                          <ProgressBar
+                            value={num(v.used)}
+                            max={num(v.quota)}
+                            tone={rem === 0 ? 'red' : isEmpty ? 'gray' : 'amber'}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {modalVariants.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-xs text-gray-400">
+                        Tidak ada varian yang cocok dengan filter ini.
                       </td>
                     </tr>
                   )}
-                </React.Fragment>
-              );
-            })}
-          </tbody>
-        </TableWrap>
-        {productFiltered.length === 0 && <EmptyState title="Belum ada produk" icon="box" />}
-      </Card>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

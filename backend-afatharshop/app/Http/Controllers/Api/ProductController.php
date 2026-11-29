@@ -7,6 +7,7 @@ use App\Models\Brand;
 use App\Models\Level;
 use App\Models\PoBatch;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use Illuminate\Http\Request;
 
 class ProductController extends Controller
@@ -273,9 +274,11 @@ class ProductController extends Controller
 
         $effectiveTutupPo = $product->effective_tutup_po;
         $effectiveEstShipment = $product->estimated_shipment ?? $product->batch?->estimated_shipment;
+        $effectiveEstText = trim((string) ($product->estimated_shipment_text ?? ''));
         $effectiveStatus = $product->effective_status;
+        $usedByVariant = ProductVariant::usedQuantitiesByVariantIds($activeVariants->pluck('id')->all());
 
-        $mappedVariants = $activeVariants->values()->map(function ($v) use ($level, $product, $isSale, $discountPercent, $basePrice) {
+        $mappedVariants = $activeVariants->values()->map(function ($v) use ($level, $product, $isSale, $discountPercent, $basePrice, $usedByVariant) {
             $vBasePrice = (float) ($v->price > 0 ? $v->price : $basePrice);
             $vSalePrice = ($isSale && $discountPercent > 0 && $vBasePrice > 0)
                 ? round($vBasePrice * (1.0 - ($discountPercent / 100.0)))
@@ -291,6 +294,10 @@ class ProductController extends Controller
             }
 
             $arr = $v->toArray();
+            $usedQty = (int) ($usedByVariant[$v->id] ?? 0);
+            $arr['quota']          = (int) ($v->stock ?? 0);
+            $arr['used']           = $usedQty;
+            $arr['remaining_stock']= max(0, (int) ($v->stock ?? 0) - $usedQty);
             $arr['selling_price']  = $vBasePrice;
             $arr['sellingPrice']   = $vBasePrice;
             $arr['original_price'] = ($vUserPrice < $vBasePrice) ? $vBasePrice : null;
@@ -374,6 +381,7 @@ class ProductController extends Controller
             'is_closed'          => $product->isClosedPo(),
             'is_sale'            => $isSale,
             'discount_percent'   => $discountPercent,
+            'sale_quota'         => $product->sale_quota,
             'original_price'     => $originalPrice,
             'selling_price'      => $basePrice,
             'sale_price'         => $salePrice,
@@ -381,9 +389,11 @@ class ProductController extends Controller
             'tutup_po_iso'       => $effectiveTutupPo?->toIso8601String(),
             'close_date'         => $effectiveTutupPo?->toDateString(),
             'close_time'         => $effectiveTutupPo?->format('H:i') ?? '23:59',
-            'open_date'          => optional($product->batch?->start_date)->toDateString(),
-            'estimated_shipment' => $this->formatIndonesianDate($effectiveEstShipment, false),
+            'open_date'          => optional($product->open_date ?? $product->batch?->start_date)->toDateString(),
+            'estimated_shipment' => $effectiveEstText !== '' ? $effectiveEstText : $this->formatIndonesianDate($effectiveEstShipment, false),
             'shipment_iso'       => $effectiveEstShipment && $effectiveEstShipment->year > 1970 ? $effectiveEstShipment->toDateString() : null,
+            'estimated_shipment_text' => $effectiveEstText !== '' ? $effectiveEstText : null,
+            'options'            => $product->options_data ?: null,
             'min_dp_percent'     => $product->min_dp_percent,
             'dp_percent'         => $product->min_dp_percent,
             'payment_stages'     => $product->payment_stages,

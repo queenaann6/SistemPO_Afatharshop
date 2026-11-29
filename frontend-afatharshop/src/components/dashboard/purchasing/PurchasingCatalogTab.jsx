@@ -253,6 +253,14 @@ export default function PurchasingCatalogTab({
                     <p className={`text-[11px] font-bold ${d < 0 ? 'text-rose-600' : d <= 3 ? 'text-amber-600' : 'text-gray-700'}`}>
                       {fmtDate(p.closeDate)}
                     </p>
+                    {p.readyEstimate && p.readyEstimate !== '-' && (
+                      <>
+                        <p className="text-[10px] text-gray-400 uppercase font-semibold">Est. Kirim</p>
+                        <p className="text-[11px] font-semibold text-gray-700 max-w-[140px] truncate" title={p.readyEstimate}>
+                          {p.readyEstimate}
+                        </p>
+                      </>
+                    )}
                   </div>
                 </div>
 

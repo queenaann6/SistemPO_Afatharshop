@@ -194,9 +194,9 @@ export default function ProductCatalogModal({
       setCategory(initialCategory);
       setCategoryId(initialData.category_id || initialData.categoryId || '');
 
-      setSeries(initialData.series || initialData.article_code || '');
-      setMaterialDetail(initialData.material_detail || initialData.materialDetail || '');
-      setDescription(initialData.description || '');
+      setSeries(initialData.rawSeries !== undefined ? initialData.rawSeries : (initialData.series || initialData.article_code || ''));
+      setMaterialDetail(initialData.material_detail || initialData.materialDetail || initialData.material || '');
+      setDescription(initialData.description || initialData.descriptionDetailed?.summary || '');
 
       // Media (Cover + Galeri 2 s/d 6 + Video)
       const mainImg = initialData.image || initialData.thumbnails?.[0] || '';
@@ -241,14 +241,25 @@ export default function ProductCatalogModal({
       setCloseDate(cDate);
       setCloseTime(cTime);
       setOpenDate(initialData.openDate || matchedBatch?.start_date || today);
-      const estRaw = initialData.readyEstimate || initialData.estimated_shipment || matchedBatch?.estimated_shipment || '';
-      const cleanEst = (estRaw && !String(estRaw).startsWith('1970')) ? estRaw : '14 Hari setelah PO Tutup';
+      const estRaw =
+        (initialData.shipmentIso && !String(initialData.shipmentIso).startsWith('1970') ? initialData.shipmentIso : '') ||
+        initialData.estimatedShipmentText ||
+        (initialData.readyEstimate && initialData.readyEstimate !== '-' ? initialData.readyEstimate : '') ||
+        initialData.estimated_shipment ||
+        matchedBatch?.estimated_shipment ||
+        '';
+      const cleanEstRaw = String(estRaw || '').trim();
+      const cleanEst =
+        cleanEstRaw && !cleanEstRaw.startsWith('1970') && cleanEstRaw !== '-'
+          ? (/^\d{4}-\d{2}-\d{2}T/.test(cleanEstRaw) ? cleanEstRaw.slice(0, 10) : cleanEstRaw)
+          : '14 Hari setelah PO Tutup';
       setReadyEstimate(cleanEst);
 
       const isSaleActive = initialData.is_sale !== undefined ? !!initialData.is_sale : !!initialData.isSale;
       setIsSale(isSaleActive);
       setDiscountPercent(initialData.discount_percent ?? initialData.discountPercent ?? 0);
-      setSaleQuota(initialData.saleQuota ? String(initialData.saleQuota) : '');
+      const rawSaleQuota = initialData.saleQuota ?? initialData.sale_quota;
+      setSaleQuota(rawSaleQuota !== undefined && rawSaleQuota !== null && rawSaleQuota !== '' ? String(rawSaleQuota) : '');
       setManualOriginalPrice(initialData.original_price || initialData.originalPrice ? String(initialData.original_price || initialData.originalPrice) : '');
 
       const tCount = initialData.terminCount === 3 || initialData.paymentStages?.length === 3 || initialData.stages?.length === 3 ? 3 : 2;
@@ -292,7 +303,7 @@ export default function ProductCatalogModal({
             sku: v.sku || `${v.color || 'VAR'}-${v.size || 'ALL'}`,
             price: Number(v.price) || Number(initialData.price) || 0,
             addon: Number(v.addon) || 0,
-            quota: Number(v.quota ?? v.stock ?? 50),
+            quota: v.quota != null ? Number(v.quota) : (v.stock != null ? Number(v.stock) : 50),
             is_active: v.is_active !== undefined ? !!v.is_active : true
           };
         });
@@ -542,8 +553,10 @@ export default function ProductCatalogModal({
           if (m) setCloseTime(m[0]);
         }
       }
-      if (bObj.estimated_shipment) {
-        setReadyEstimate(String(bObj.estimated_shipment).slice(0, 10));
+      const rawEst = bObj.estimated_shipment_text || bObj.shipmentIso || bObj.estimated_shipment;
+      if (rawEst && String(rawEst) !== '-') {
+        const strEst = String(rawEst).trim();
+        setReadyEstimate(/^\d{4}-\d{2}-\d{2}T/.test(strEst) ? strEst.slice(0, 10) : strEst);
       }
     } else {
       setPoBatchId('');
@@ -908,7 +921,7 @@ export default function ProductCatalogModal({
         (selectedBatchObj && (selectedBatchObj.id || selectedBatchObj.backendId)) ||
         (typeof poBatchId === 'number' ? poBatchId : null) ||
         (typeof poBatchId === 'string' && /^\d+$/.test(poBatchId.trim()) ? Number(poBatchId.trim()) : null) ||
-        undefined;
+        null;
 
       const productPayload = {
         title: title.trim(),
@@ -918,7 +931,7 @@ export default function ProductCatalogModal({
         category: category,
         category_id: numericCatId,
         series: series.trim(),
-        batch: batch || undefined,
+        batch: batch || '',
         po_batch_id: numericBatchId,
         description: description,
         material_detail: materialDetail.trim(),
@@ -935,7 +948,8 @@ export default function ProductCatalogModal({
         openDate: openDate,
         closeDate: closeDate,
         closeTime: closeTime,
-        readyEstimate: readyEstimate,
+        readyEstimate: readyEstimate.trim(),
+        estimated_shipment: readyEstimate.trim(),
         isSale: !!isSale,
         is_sale: !!isSale,
         discountPercent: isSale ? Number(discountPercent) || 0 : 0,
@@ -1973,7 +1987,7 @@ export default function ProductCatalogModal({
 
               <p className="text-[11px] text-gray-500 -mt-1">
                 {poBatchId
-                  ? 'Jadwal Buka/Tutup PO produk ini mengikuti Batch PO terpilih — status Open/Close batch menjadi kunci periode PO.'
+                  ? 'Memilih Batch PO mengisi otomatis jadwal awal. Anda tetap dapat menyesuaikan tanggal & jam tutup PO produk di bawah sebelum klik Simpan & Buka PO.'
                   : 'Tanpa batch, jadwal Buka/Tutup PO berlaku mandiri untuk produk ini.'}
               </p>
 
@@ -1986,10 +2000,7 @@ export default function ProductCatalogModal({
                     type="date"
                     value={openDate}
                     onChange={(e) => setOpenDate(e.target.value)}
-                    disabled={!!poBatchId}
-                    className={`w-full text-sm px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-1 focus:ring-[#541221] ${
-                      poBatchId ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''
-                    }`}
+                    className="w-full text-sm px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-1 focus:ring-[#541221] bg-white"
                   />
                 </div>
 
@@ -1997,24 +2008,19 @@ export default function ProductCatalogModal({
                   <label className="block text-xs font-medium text-gray-700 mb-1">
                     Tanggal Tutup PO <span className="text-red-500">*</span>
                   </label>
-                  <div className={`grid ${poBatchId ? 'grid-cols-[1.5fr]' : 'grid-cols-[1.5fr_1fr]'} gap-2`}>
+                  <div className="grid grid-cols-[1.5fr_1fr] gap-2">
                     <input
                       type="date"
                       value={closeDate}
                       onChange={(e) => setCloseDate(e.target.value)}
-                      disabled={!!poBatchId}
-                      className={`w-full text-sm px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-1 focus:ring-[#541221] ${
-                        poBatchId ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''
-                      }`}
+                      className="w-full text-sm px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-1 focus:ring-[#541221] bg-white"
                     />
-                    {!poBatchId && (
-                      <input
-                        type="time"
-                        value={closeTime}
-                        onChange={(e) => setCloseTime(e.target.value)}
-                        className="w-full text-sm px-2 py-2 rounded-lg border border-gray-300 text-center"
-                      />
-                    )}
+                    <input
+                      type="time"
+                      value={closeTime}
+                      onChange={(e) => setCloseTime(e.target.value)}
+                      className="w-full text-sm px-2 py-2 rounded-lg border border-gray-300 text-center bg-white"
+                    />
                   </div>
                 </div>
 
@@ -2022,13 +2028,27 @@ export default function ProductCatalogModal({
                   <label className="block text-xs font-medium text-gray-700 mb-1">
                     Estimasi Siap Kirim
                   </label>
-                  <input
-                    type="text"
-                    value={readyEstimate}
-                    placeholder="Contoh: 14 Hari setelah PO Tutup"
-                    onChange={(e) => setReadyEstimate(e.target.value)}
-                    className="w-full text-sm px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-1 focus:ring-[#541221]"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={readyEstimate}
+                      placeholder="Contoh: 14 Hari setelah PO Tutup atau 2026-12-20"
+                      onChange={(e) => setReadyEstimate(e.target.value)}
+                      className="flex-1 text-sm px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-1 focus:ring-[#541221]"
+                    />
+                    <input
+                      type="date"
+                      title="Pilih tanggal estimasi siap kirim"
+                      value={/^\d{4}-\d{2}-\d{2}$/.test(String(readyEstimate || '').trim()) ? String(readyEstimate).trim() : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setReadyEstimate(e.target.value);
+                      }}
+                      className="w-36 text-xs px-2 py-2 rounded-lg border border-gray-300 bg-white focus:outline-none focus:ring-1 focus:ring-[#541221]"
+                    />
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-1">
+                    Bisa isi teks (mis. &ldquo;14 Hari setelah PO Tutup&rdquo;) atau pilih tanggal langsung.
+                  </p>
                 </div>
               </div>
 

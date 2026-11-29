@@ -180,8 +180,10 @@ Route::prefix('management')->middleware('auth:api')->group(function () {
 
         Route::get('settings', [ManagementController::class, 'settings']);
 
-        // Pengguna: marketing & finance hanya boleh melihat data (Read-only)
+        // Pengguna: daftar semua pengguna; admin dapat membuat/mengedit/ACC/nonaktifkan mitra
         Route::get('users', [ManagementController::class, 'users']);
+        Route::post('users', [ManagementController::class, 'storeUser']);
+        Route::put('users/{id}', [ManagementController::class, 'updateUser']);
 
         // Pencatatan pengajuan bukti bayar & deposit
         Route::post('deposits', [ManagementController::class, 'storeDeposit']);
@@ -232,9 +234,7 @@ Route::prefix('management')->middleware('auth:api')->group(function () {
         Route::delete('suppliers/{id}', [ManagementController::class, 'destroySupplier']);
         Route::delete('categories/{id}', [ManagementController::class, 'destroyCategory']);
 
-        // Pengelolaan Akun (Tambah, Ubah, Hapus) mutlak milik Owner
-        Route::post('users', [ManagementController::class, 'storeUser']);
-        Route::put('users/{id}', [ManagementController::class, 'updateUser']);
+        // Hapus akun pengguna (dan pengelolaan akun tim admin) mutlak milik Owner
         Route::delete('users/{id}', [ManagementController::class, 'destroyUser']);
 
         // Audit jejak aktivitas

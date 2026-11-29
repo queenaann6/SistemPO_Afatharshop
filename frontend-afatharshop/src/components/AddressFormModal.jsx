@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { XIcon } from './Icons';
 import {
   PROVINCES,
@@ -56,31 +56,63 @@ export default function AddressFormModal({
   const [isCustomSubdistrict, setIsCustomSubdistrict] = useState(false);
   const [customSubdistrictText, setCustomSubdistrictText] = useState('');
 
-  // Sync form with editingAddress or defaults
+  const prevOpenRef = useRef(false);
+  const prevEditingKeyRef = useRef(null);
+
+  // Sync form only when modal opens or the target editingAddress changes
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      prevOpenRef.current = false;
+      prevEditingKeyRef.current = null;
+      return;
+    }
+
+    const editingKey = editingAddress ? (editingAddress.id ?? editingAddress.backendId ?? 'edit') : 'new';
+    const isFirstOpen = !prevOpenRef.current;
+    const targetChanged = editingKey !== prevEditingKeyRef.current;
+    if (!isFirstOpen && !targetChanged) {
+      return;
+    }
+    prevOpenRef.current = true;
+    prevEditingKeyRef.current = editingKey;
 
     if (editingAddress) {
       const cleanPhone = (editingAddress.phone || '').replace(/^\+?62/, '').replace(/^0/, '');
+      const prov = editingAddress.province || '';
+      const city = editingAddress.city || '';
+      const district = editingAddress.district || '';
+      const subdistrict = editingAddress.subdistrict || '';
+
+      const presetCities = getCitiesForProvince(prov);
+      const customCity = Boolean(city && !presetCities.includes(city));
+      const presetDistricts = getDistrictsForCity(city);
+      const customDistrict = Boolean(district && !presetDistricts.includes(district));
+      const presetSubdistricts = getSubdistrictsForDistrict(district);
+      const customSub = Boolean(subdistrict && !presetSubdistricts.some((s) => (typeof s === 'string' ? s === subdistrict : s.name === subdistrict)));
+
       setFormData({
         name: editingAddress.recipient || editingAddress.name || '',
         phone: cleanPhone,
         email: editingAddress.email || currentUser?.email || '',
         address: editingAddress.street || editingAddress.address || '',
-        province: editingAddress.province || '',
-        city: editingAddress.city || '',
-        district: editingAddress.district || '',
-        subdistrict: editingAddress.subdistrict || '',
+        province: prov,
+        city,
+        district,
+        subdistrict,
         postalCode: editingAddress.postalCode || ''
       });
-      setIsCustomCity(false);
-      setIsCustomDistrict(false);
-      setIsCustomSubdistrict(false);
+      setIsCustomCity(customCity);
+      setCustomCityText(customCity ? city : '');
+      setIsCustomDistrict(customDistrict);
+      setCustomDistrictText(customDistrict ? district : '');
+      setIsCustomSubdistrict(customSub);
+      setCustomSubdistrictText(customSub ? subdistrict : '');
     } else {
+      const cleanUserPhone = String(currentUser?.phone || '').replace(/^\+?62/, '').replace(/^0/, '');
       // Default initial state: use current logged-in user name & email if available, else blank
       setFormData({
         name: currentUser?.name || '',
-        phone: currentUser?.phone || '',
+        phone: cleanUserPhone,
         email: currentUser?.email || '',
         address: '',
         province: '',
@@ -90,8 +122,11 @@ export default function AddressFormModal({
         postalCode: ''
       });
       setIsCustomCity(false);
+      setCustomCityText('');
       setIsCustomDistrict(false);
+      setCustomDistrictText('');
       setIsCustomSubdistrict(false);
+      setCustomSubdistrictText('');
     }
   }, [isOpen, editingAddress, currentUser]);
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   HomeIcon,
   ChevronRightIcon,
@@ -9,8 +9,10 @@ import {
   PlusIcon
 } from './Icons';
 import AddressFormModal from './AddressFormModal';
-import { getStoredAddresses, pushAddressBookItem, saveStoredAddresses } from './dashboard/mitra/mitraAddressBook';
+import { getStoredAddresses, pushAddressBookItem, saveStoredAddresses, syncAddressBookFromApi } from './dashboard/mitra/mitraAddressBook';
 import { dpPercentFor } from '../utils/terminScheme';
+import { dbId } from '../services/adapters';
+import { tokenStore } from '../services/api';
 
 export default function CheckoutPage({
   checkoutItems = [],
@@ -30,10 +32,30 @@ export default function CheckoutPage({
   const [selectedAddressId, setSelectedAddressId] = useState(() => {
     const list = getStoredAddresses();
     const primary = list.find((a) => a.isPrimary || a.isDefault);
-    return primary ? primary.id : (list[0]?.id || 1);
+    return primary ? primary.id : (list[0]?.id || null);
   });
+
+  useEffect(() => {
+    if (!tokenStore.get()) return;
+    let active = true;
+    syncAddressBookFromApi().then((book) => {
+      if (!active || !Array.isArray(book) || !book.length) return;
+      setAddresses(book);
+      setSelectedAddressId((prevId) => {
+        if (book.some((a) => String(a.id) === String(prevId) || String(a.backendId) === String(prevId))) {
+          return prevId;
+        }
+        const primary = book.find((a) => a.isPrimary || a.isDefault);
+        return primary ? primary.id : book[0].id;
+      });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
   const activeAddress =
-    addresses.find((a) => a.id === selectedAddressId) || addresses[0] || {};
+    addresses.find((a) => String(a.id) === String(selectedAddressId) || String(a.backendId) === String(selectedAddressId)) ||
+    addresses[0] ||
+    {};
 
   // Options & Forms States
   const [notes, setNotes] = useState('');
@@ -96,7 +118,8 @@ export default function CheckoutPage({
   };
 
   // Save Address Handler (Saves & Persists)
-  const handleSaveAddressItem = (savedAddr) => {
+  const handleSaveAddressItem = async (savedAddr) => {
+    const targetEditId = editingAddress?.backendId || editingAddress?.id || null;
     if (editingAddress) {
       setAddresses((prev) => {
         const next = prev.map((item) =>
@@ -119,10 +142,21 @@ export default function CheckoutPage({
       });
       setSelectedAddressId(newAddress.id);
     }
-    pushAddressBookItem(savedAddr, editingAddress?.id).then((book) => {
-      if (Array.isArray(book) && book.length) setAddresses(book);
-    });
     setIsAddressFormOpen(false);
+    try {
+      const book = await pushAddressBookItem(savedAddr, targetEditId);
+      if (Array.isArray(book) && book.length) {
+        setAddresses(book);
+        const matched = book.find(
+          (a) =>
+            (targetEditId && (String(a.id) === String(targetEditId) || String(a.backendId) === String(targetEditId))) ||
+            (a.recipient === savedAddr.name && a.street === savedAddr.address)
+        );
+        if (matched) setSelectedAddressId(matched.id);
+      }
+    } catch {
+      /* ignore local fallback error */
+    }
   };
 
   // Open Dropship Modal
@@ -143,7 +177,7 @@ export default function CheckoutPage({
   };
 
   // Confirm and Create Order
-  const handleConfirmOrder = () => {
+  const handleConfirmOrder = async () => {
     if (!items || items.length === 0) return;
     if (!activeAddress?.name || !activeAddress?.address) {
       setFormError('Alamat pengiriman belum lengkap. Tambahkan alamat terlebih dahulu.');
@@ -151,6 +185,28 @@ export default function CheckoutPage({
     }
     setFormError('');
     setIsSummaryModalOpen(false);
+
+    // Ensure locally-created address gets persisted to backend so address_id is valid (avoids HTTP 422)
+    let resolvedAddress = activeAddress;
+    if (!resolvedAddress.backendId && tokenStore.get()) {
+      try {
+        const syncedBook = await pushAddressBookItem(resolvedAddress);
+        if (Array.isArray(syncedBook) && syncedBook.length) {
+          setAddresses(syncedBook);
+          const matched = syncedBook.find(
+            (a) =>
+              a.street === (resolvedAddress.street || resolvedAddress.address) &&
+              a.recipient === (resolvedAddress.recipient || resolvedAddress.name)
+          ) || syncedBook[0];
+          if (matched) {
+            resolvedAddress = matched;
+            setSelectedAddressId(matched.id);
+          }
+        }
+      } catch {
+        /* fallback to null backend addressId if sync failed */
+      }
+    }
 
     const firstItem = items[0] || {};
     const schemeDpPct = dpPercentFor(firstItem);
@@ -181,7 +237,7 @@ export default function CheckoutPage({
         year: 'numeric'
       }),
       status: 'Menunggu ACC Admin',
-      marketingStatus: 'PENDING',
+      marketingStatus: 'Menunggu ACC',
       statusColor: 'bg-amber-100 text-amber-800',
       total: grandTotal,
       isClosedPO: false,
@@ -193,11 +249,11 @@ export default function CheckoutPage({
       feeMitraNominal,
       brandDiscountNominal,
       feeCompanyNominal,
-      recipientName: activeAddress.name,
-      recipientPhone: activeAddress.phoneDisplay || `(+62) ${activeAddress.phone}`,
-      recipientAddress: activeAddress.address,
-      recipientCity: activeAddress.city || '',
-      addressId: activeAddress.backendId || activeAddress.id || null,
+      recipientName: resolvedAddress.name,
+      recipientPhone: resolvedAddress.phoneDisplay || `(+62) ${resolvedAddress.phone}`,
+      recipientAddress: resolvedAddress.address,
+      recipientCity: resolvedAddress.city || '',
+      addressId: resolvedAddress.backendId || null,
       courier: selectedCourier || 'Ditentukan Sebelum Pengiriman',
       aturSebelumKirim: false,
       shippingCost: 0,
@@ -214,7 +270,7 @@ export default function CheckoutPage({
         const brandDiscItem = Number(it.brandDiscountNominal) || 0;
         return {
           id: it.id || idx + 1,
-          productId: it.backendId || it.id || null,
+          productId: dbId(it) || null,
           variantId:
             it.variantId ??
             it.variants?.find(

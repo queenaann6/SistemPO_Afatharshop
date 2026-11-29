@@ -771,22 +771,26 @@ class OrderController extends Controller
                 if ($invoice) {
                     $invoice->total_amount = $order->total_amount;
 
-                    $dpInstallment = $invoice->installments()->where('type', 'dp')->first();
-                    $pelunasanInstallment = $invoice->installments()->where('type', 'pelunasan')->first();
-
-                    if ($dpInstallment && $dpInstallment->status === 'lunas') {
-                        if ($pelunasanInstallment) {
-                            $pelunasanInstallment->amount = max(0, $computedSubtotal - (float) $dpInstallment->amount);
-                            $pelunasanInstallment->save();
+                    $firstProduct = $order->items()->first()?->variant?->product;
+                    $stages = TerminPlan::forProduct($firstProduct, null, now());
+                    $byType = $invoice->installments()->get()->keyBy('type');
+                    $lockedTotal = 0.0;
+                    $free = [];
+                    foreach ($stages as $stage) {
+                        $row = $byType->get($stage['type']);
+                        if ($row && ($row->status === 'lunas' || (float) $row->paid_amount > 0)) {
+                            $lockedTotal += (float) $row->amount;
+                        } else {
+                            $free[] = ['row' => $row, 'stage' => $stage];
                         }
-                    } else {
-                        $firstProduct = $order->items()->first()?->variant?->product;
-                        $plan = TerminPlan::split($computedSubtotal, TerminPlan::forProduct($firstProduct, null, now()));
-                        foreach ($plan as $stage) {
-                            $inst = $invoice->installments()->where('type', $stage['type'])->first();
-                            if ($inst) {
-                                $inst->amount = $stage['amount'];
-                                $inst->save();
+                    }
+                    if (!empty($free)) {
+                        $remaining = max(0, $computedSubtotal - $lockedTotal);
+                        $amounts = TerminPlan::split($remaining, TerminPlan::rescale(array_values(array_column($free, 'stage'))));
+                        foreach ($free as $i => $entry) {
+                            if ($entry['row']) {
+                                $entry['row']->amount = $amounts[$i]['amount'];
+                                $entry['row']->save();
                             }
                         }
                     }

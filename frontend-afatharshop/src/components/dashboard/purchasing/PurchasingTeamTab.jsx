@@ -16,33 +16,44 @@ export default function PurchasingTeamTab({
   team = [],
   setTeamModal = () => {},
   toggleTeam = () => {},
-  deleteTeam = () => {}
+  deleteTeam = () => {},
+  canManageTeam = false
 }) {
   return (
     <>
       <PageHead
         title="Tim Admin"
-        desc="Buat akun tim finance & purchasing. Setiap akun hanya dapat mengakses menu sesuai perannya."
+        desc="Daftar akun tim finance, purchasing, dan owner. Perubahan akun tim admin dikelola oleh Owner."
         badge={<Badge tone="gray">{team.length} akun</Badge>}
         actions={
-          <Button
-            icon="plus"
-            onClick={() =>
-              setTeamModal({
-                form: { name: '', email: '', phone: '', role: 'marketing' }
-              })
-            }
-          >
-            Akun Tim Baru
-          </Button>
+          canManageTeam ? (
+            <Button
+              icon="plus"
+              onClick={() =>
+                setTeamModal({
+                  form: { name: '', email: '', phone: '', role: 'marketing' }
+                })
+              }
+            >
+              Akun Tim Baru
+            </Button>
+          ) : null
         }
       />
 
-      <div className="bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-[11px] text-gray-600 flex items-start gap-2">
-        <Icon name="shield" className="w-4 h-4 mt-0.5 shrink-0 text-gray-400" />
+      <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-[11px] text-amber-800 flex items-start gap-2">
+        <Icon name="shield" className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
         <p>
-          Admin purchasing dapat membuat akun finance dan purchasing. Akun <b>owner</b> hanya dapat dibuat dari
-          portal owner untuk menjaga pemisahan hak akses.
+          {canManageTeam ? (
+            <>
+              Anda masuk sebagai <b>Owner</b> dan dapat mengelola akun tim admin (edit, nonaktifkan, dan hapus).
+            </>
+          ) : (
+            <>
+              Akun <b>Tim Admin</b> hanya dapat diedit, dinonaktifkan, dan dihapus oleh <b>Owner</b>. Admin dapat
+              mengelola ACC, edit, dan status akun mitra melalui menu Mitra.
+            </>
+          )}
         </p>
       </div>
 
@@ -78,32 +89,33 @@ export default function PurchasingTeamTab({
                   <Badge tone={u.active ? 'emerald' : 'gray'}>{u.active ? 'Aktif' : 'Nonaktif'}</Badge>
                 </td>
                 <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5">
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={u.role === 'owner'}
-                      onClick={() => setTeamModal({ mode: 'edit', id: u.id, form: { ...u, password: '' } })}
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant={u.active ? 'dangerOutline' : 'primary'}
-                      disabled={u.role === 'owner'}
-                      onClick={() => toggleTeam(u)}
-                    >
-                      {u.active ? 'Nonaktifkan' : 'Aktifkan'}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="danger"
-                      disabled={u.role === 'owner'}
-                      onClick={() => deleteTeam(u)}
-                    >
-                      Hapus
-                    </Button>
-                  </div>
+                  {canManageTeam && u.role !== 'owner' ? (
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => setTeamModal({ mode: 'edit', id: u.id, form: { ...u, password: '' } })}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={u.active ? 'dangerOutline' : 'primary'}
+                        onClick={() => toggleTeam(u)}
+                      >
+                        {u.active ? 'Nonaktifkan' : 'Aktifkan'}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        onClick={() => deleteTeam(u)}
+                      >
+                        Hapus
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-gray-400 italic">Hanya Owner</span>
+                  )}
                 </td>
               </tr>
             ))}

@@ -118,6 +118,21 @@ const VERIF_META = {
     icon: 'wallet',
     tone: 'blue'
   },
+  verif_dp2: {
+    kind: 'DP 2',
+    title: 'Verifikasi DP 2 / Cicilan',
+    desc: 'Verifikasi bukti transfer cicilan tahap 2 (DP 2) untuk katalog dengan skema termin 3x.',
+    statusKey: 'dp2Status',
+    proofKey: 'dp2Proof',
+    nominalKey: 'dp2Nominal',
+    verifiedByKey: 'dp2VerifiedBy',
+    verifiedAtKey: 'dp2VerifiedAt',
+    noteKey: 'dp2Note',
+    paymentIdKey: 'dp2PaymentId',
+    bankKey: 'dp2Bank',
+    icon: 'wallet',
+    tone: 'violet'
+  },
   verif_pelunasan: {
     kind: 'Pelunasan',
     title: 'Verifikasi Pelunasan',
@@ -313,6 +328,7 @@ export default function FinanceDashboard({
 
   /* ---------------------------------------------------------------- derived */
   const pendingDp = useMemo(() => orders.filter((o) => o.dpStatus === PAY.MENUNGGU), [orders]);
+  const pendingDp2 = useMemo(() => orders.filter((o) => o.hasDp2 && o.dp2Status === PAY.MENUNGGU), [orders]);
   const pendingPelunasan = useMemo(
     () => orders.filter((o) => o.pelunasanStatus === PAY.MENUNGGU),
     [orders]
@@ -323,9 +339,10 @@ export default function FinanceDashboard({
     [deposits]
   );
   const totalPendingDocs =
-    pendingDp.length + pendingPelunasan.length + pendingOngkir.length + pendingDeposit.length;
+    pendingDp.length + pendingDp2.length + pendingPelunasan.length + pendingOngkir.length + pendingDeposit.length;
   const totalPendingValue =
     sumBy(pendingDp, (o) => o.dpNominal) +
+    sumBy(pendingDp2, (o) => o.dp2Nominal) +
     sumBy(pendingPelunasan, (o) => o.pelunasanNominal) +
     sumBy(pendingOngkir, (o) => o.ongkir) +
     sumBy(pendingDeposit, (d) => d.nominal);
@@ -796,6 +813,9 @@ export default function FinanceDashboard({
       if (o.dpStatus === PAY.MENUNGGU) {
         rows.push({ key: `${o.invoice}-DP`, invoice: o.invoice, mitra: o.mitraName, kind: 'DP', amount: o.dpNominal, proof: o.dpProof, date: o.date });
       }
+      if (o.hasDp2 && o.dp2Status === PAY.MENUNGGU) {
+        rows.push({ key: `${o.invoice}-DP2`, invoice: o.invoice, mitra: o.mitraName, kind: 'DP 2', amount: o.dp2Nominal, proof: o.dp2Proof, date: o.date });
+      }
       if (o.pelunasanStatus === PAY.MENUNGGU) {
         rows.push({ key: `${o.invoice}-Pelunasan`, invoice: o.invoice, mitra: o.mitraName, kind: 'Pelunasan', amount: o.pelunasanNominal, proof: o.pelunasanProof, date: o.date });
       }
@@ -837,6 +857,23 @@ export default function FinanceDashboard({
         tone: 'blue',
         onClick: () => setActiveMenu('verif_dp')
       })),
+      ...pendingDp2.slice(0, 3).map((o) => ({
+        id: `dp2-${o.invoice}`,
+        title: `DP 2 ${o.invoice} menunggu verifikasi`,
+        sub: `${o.mitraName}  ·  ${rp(o.dp2Nominal)}`,
+        tone: 'violet',
+        onClick: () => setActiveMenu('verif_dp2')
+      })),
+      ...mitra
+        .filter((m) => !m.active)
+        .slice(0, 4)
+        .map((m) => ({
+          id: `mitra-acc-${m.id}`,
+          title: `Mitra baru menunggu ACC: ${m.name}`,
+          sub: `${m.level || 'Mitra'}  ·  ${m.email || ''}`,
+          tone: 'amber',
+          onClick: () => setActiveMenu('mitra')
+        })),
       ...pendingPelunasan.slice(0, 3).map((o) => ({
         id: `pl-${o.invoice}`,
         title: `Pelunasan ${o.invoice} menunggu verifikasi`,
@@ -862,7 +899,7 @@ export default function FinanceDashboard({
         }
       }))
     ],
-    [closingPo, pendingDp, pendingPelunasan, pendingOngkir, pendingPr]
+    [closingPo, pendingDp, pendingDp2, pendingPelunasan, pendingOngkir, pendingPr, mitra]
   );
 
   const menus = useMemo(
@@ -878,6 +915,13 @@ export default function FinanceDashboard({
             title: 'Verifikasi Pembayaran DP',
             icon: 'wallet',
             badge: pendingDp.length || null
+          },
+          {
+            id: 'verif_dp2',
+            label: 'Verifikasi DP 2',
+            title: 'Verifikasi DP 2 / Cicilan',
+            icon: 'wallet',
+            badge: pendingDp2.length || null
           },
           {
             id: 'verif_pelunasan',
@@ -966,7 +1010,7 @@ export default function FinanceDashboard({
       },
       { id: 'pengaturan_akun', label: 'Pengaturan Akun', title: 'Pengaturan Profil & Keamanan', icon: 'settings' }
     ],
-    [pendingDp.length, pendingPelunasan.length, pendingOngkir.length, pendingDeposit.length, needOngkir.length, readyToShip.length, pendingPr.length]
+    [pendingDp.length, pendingDp2.length, pendingPelunasan.length, pendingOngkir.length, pendingDeposit.length, needOngkir.length, readyToShip.length, pendingPr.length, mitra]
   );
 
   /* --------------------------------------------------------------- handlers */
@@ -990,7 +1034,7 @@ export default function FinanceDashboard({
         const response = invoiceBody
           ? await api.management.updateOrderInvoice(targetId, body)
           : await api.management.updateOrderStatus(targetId, body);
-        serverMoney = invoiceBody ? serverMoneyPatch(response?.data) : null;
+        serverMoney = serverMoneyPatch(response?.data);
       }
       commitOrders((prev) =>
         prev.map((o) =>
@@ -1253,11 +1297,11 @@ export default function FinanceDashboard({
         [verifMeta.verifiedAtKey]: todayISO(),
         [verifMeta.noteKey]: '',
         status:
-          verifMeta.kind === 'DP'
+          verifMeta.kind === 'DP' || verifMeta.kind === 'DP 2'
             ? 'Produksi'
             : verifMeta.kind === 'Pelunasan'
               ? (ongkirCleared ? 'Siap Kirim' : 'Menunggu Pembayaran Ongkir')
-              : (o.pelunasanStatus === PAY.ACC ? 'Siap Kirim' : 'Menunggu Pelunasan')
+              : (o.pelunasanStatus === PAY.ACC && (!o.hasDp2 || o.dp2Status === PAY.ACC) ? 'Siap Kirim' : 'Menunggu Pelunasan')
       };
 
       if (pid && !String(pid).startsWith('p-')) {
@@ -1520,11 +1564,11 @@ export default function FinanceDashboard({
       } else {
         const o = orders.find((x) => x.invoice === f.invoice);
         if (!o) return toast('Invoice tidak ditemukan.', 'error');
-        const statusKey = { DP: 'dpStatus', Pelunasan: 'pelunasanStatus', Ongkir: 'ongkirStatus' }[f.kind];
-        const proofKey = { DP: 'dpProof', Pelunasan: 'pelunasanProof', Ongkir: 'ongkirProof' }[f.kind];
-        const paymentIdKey = { DP: 'dpPaymentId', Pelunasan: 'pelunasanPaymentId', Ongkir: 'ongkirPaymentId' }[f.kind];
-        const bankKey = { DP: 'dpBank', Pelunasan: 'pelunasanBank', Ongkir: 'ongkirBank' }[f.kind];
-        const noteKey = { DP: 'dpNote', Pelunasan: 'pelunasanNote', Ongkir: 'ongkirNote' }[f.kind];
+        const statusKey = { DP: 'dpStatus', 'DP 2': 'dp2Status', Pelunasan: 'pelunasanStatus', Ongkir: 'ongkirStatus' }[f.kind];
+        const proofKey = { DP: 'dpProof', 'DP 2': 'dp2Proof', Pelunasan: 'pelunasanProof', Ongkir: 'ongkirProof' }[f.kind];
+        const paymentIdKey = { DP: 'dpPaymentId', 'DP 2': 'dp2PaymentId', Pelunasan: 'pelunasanPaymentId', Ongkir: 'ongkirPaymentId' }[f.kind];
+        const bankKey = { DP: 'dpBank', 'DP 2': 'dp2Bank', Pelunasan: 'pelunasanBank', Ongkir: 'ongkirBank' }[f.kind];
+        const noteKey = { DP: 'dpNote', 'DP 2': 'dp2Note', Pelunasan: 'pelunasanNote', Ongkir: 'ongkirNote' }[f.kind];
 
         const orderNumericId = dbId(o) || (Number.isInteger(o.backendId) ? o.backendId : null);
         let payRes = null;
@@ -1536,16 +1580,18 @@ export default function FinanceDashboard({
             installment_id:
               f.kind === 'DP'
                 ? o.dpInstallmentId || null
-                : f.kind === 'Pelunasan'
-                  ? o.pelunasanInstallmentId || null
-                  : null,
+                : f.kind === 'DP 2'
+                  ? o.dp2InstallmentId || o.installmentIds?.cicilan_1 || null
+                  : f.kind === 'Pelunasan'
+                    ? o.pelunasanInstallmentId || null
+                    : null,
             amount: nominal,
             bank_account_id: dbId(bank) || bank?.backendId || null,
             bank_name: bank?.bank || '',
             account_number: bank?.accountNo || '',
             date: f.date || undefined,
             note: f.refNo || 'Input manual admin finance',
-            stage: f.kind.toLowerCase(),
+            stage: f.kind === 'DP 2' ? 'cicilan' : f.kind.toLowerCase(),
             proof_url: serverProofPath || ''
           });
         } catch (err) {
@@ -2020,6 +2066,7 @@ export default function FinanceDashboard({
 
   const saveTeam = async (e) => {
     e.preventDefault();
+    if (me.role !== 'owner') return toast('Kelola akun Tim Admin hanya dapat dilakukan oleh Owner.', 'error');
     const f = teamModal.form;
     if (!f.name?.trim() || !f.email?.trim()) return toast('Nama dan email wajib diisi.', 'error');
     if (f.role === 'owner') return toast('Peran owner hanya dapat dibuat dari portal owner.', 'error');
@@ -2087,6 +2134,7 @@ export default function FinanceDashboard({
   };
 
   const toggleTeam = async (u) => {
+    if (me.role !== 'owner') return toast('Menonaktifkan akun Tim Admin hanya dapat dilakukan oleh Owner.', 'error');
     if (u.role === 'owner') return toast('Akun owner tidak dapat dinonaktifkan dari portal finance.', 'error');
     if (u.id === me.id) return toast('Tidak dapat menonaktifkan akun sendiri.', 'error');
     const targetId = dbId(u);
@@ -2101,6 +2149,7 @@ export default function FinanceDashboard({
   };
 
   const deleteTeam = (u) => {
+    if (me.role !== 'owner') return toast('Menghapus akun Tim Admin hanya dapat dilakukan oleh Owner.', 'error');
     if (u.role === 'owner') return toast('Akun owner tidak dapat dihapus.', 'error');
     if (u.id === me.id || u.email === me.email) return toast('Tidak dapat menghapus akun sendiri yang sedang aktif.', 'error');
     setConfirmModal({
@@ -2385,6 +2434,7 @@ export default function FinanceDashboard({
             setMitraDetailId={setMitraDetailId}
             toggleMitra={toggleMitra}
             deleteMitra={deleteMitra}
+            canDeleteMitra={me.role === 'owner'}
             blankMitra={blankMitra}
           />
         )}
@@ -2396,6 +2446,7 @@ export default function FinanceDashboard({
             setTeamModal={setTeamModal}
             toggleTeam={toggleTeam}
             deleteTeam={deleteTeam}
+            canManageTeam={me.role === 'owner'}
           />
         )}
 

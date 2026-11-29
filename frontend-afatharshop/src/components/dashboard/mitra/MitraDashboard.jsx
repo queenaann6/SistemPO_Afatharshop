@@ -30,7 +30,9 @@ export default function MitraDashboard({
   onUpdateOrder,
   deposits = [],
   payments = [],
-  products = []
+  products = [],
+  brands = [],
+  ordersResetNonce = 0
 }) {
   return (
     <div className="min-h-screen bg-[#FFE5D4] py-6 sm:py-8 antialiased">
@@ -140,6 +142,9 @@ export default function MitraDashboard({
                 currentUser={currentUser}
                 poBatches={poBatches}
                 orders={orders}
+                products={products}
+                brands={brands}
+                resetSignal={ordersResetNonce}
                 adminBankAccounts={adminBankAccounts}
                 adminCouriers={adminCouriers}
                 onUpdateOrder={onUpdateOrder}

@@ -229,9 +229,12 @@ export const mapProduct = (product) => {
   const displayTutupPODetail = displayCloseDate !== '—' ? `${displayCloseDate} pukul ${closeTime} WIB` : '-';
   const overlayText = displayCloseDate !== '—' ? `Tutup PO ${displayCloseDate}` : '';
 
-  const displayEstimatedShipment = (product.estimated_shipment && !String(product.estimated_shipment).startsWith('1970'))
-    ? (/^\d{4}-\d{2}-\d{2}/.test(String(product.estimated_shipment)) ? formatDisplayDate(product.estimated_shipment) : String(product.estimated_shipment))
-    : '-';
+  const displayEstimatedShipment =
+    (product.estimated_shipment_text && String(product.estimated_shipment_text).trim())
+      ? String(product.estimated_shipment_text).trim()
+      : (product.estimated_shipment && !String(product.estimated_shipment).startsWith('1970'))
+        ? (/^\d{4}-\d{2}-\d{2}/.test(String(product.estimated_shipment)) ? formatDisplayDate(product.estimated_shipment) : String(product.estimated_shipment))
+        : '-';
   const openDate = product.open_date || product.openDate || (product.batch?.start_date ? String(product.batch.start_date).slice(0, 10) : '');
 
   const rawBrandName = typeof product.brand === 'object' ? (product.brand?.name || '') : (product.brand || '');
@@ -244,7 +247,9 @@ export const mapProduct = (product) => {
     backendId: product.id,
     title: product.title || product.name,
     series: product.series || 'PRE-ORDER COLLECTION • 2027 SERIES',
+    rawSeries: product.series || '',
     sku: product.article_code || product.title || product.name,
+    articleCode: product.article_code || '',
     brand: brandName,
     brand_id: brandNumericId,
     brandId: brandSlug,
@@ -291,13 +296,17 @@ export const mapProduct = (product) => {
     closeTime,
     openDate,
     estimatedShipment: displayEstimatedShipment,
+    shipmentIso: product.shipment_iso || null,
+    estimatedShipmentText: product.estimated_shipment_text || null,
     overlayText,
     minDpPercent: dpPct,
     dpPct,
     pelunasanDueDate: '',
     stockQuota: toNumber(product.stock_quota),
+    saleQuota: product.sale_quota || product.saleQuota || '',
     terminCount: paymentStages.length,
     paymentStages,
+    options: product.options || null,
     models: resolvedModelNames.map((name) => {
       const apiModel = Array.isArray(product.models)
         ? product.models.find((m) => (typeof m === 'object' ? m?.name : m) === name)
@@ -331,8 +340,11 @@ export const mapProduct = (product) => {
         color: variant.color,
         model: variant.model,
         size: String(variant.size ?? ''),
+        sku: variant.sku || '',
         stock: toNumber(variant.stock ?? variant.quota, 0),
+        quota: toNumber(variant.quota ?? variant.stock, 0),
         isActive: variant.is_active !== false,
+        is_active: variant.is_active !== false,
         price: vSellingPrice,
         sellingPrice: vSellingPrice,
         originalPrice: vSellingPrice,
@@ -484,7 +496,13 @@ export const mapApiUser = (user, fallback = {}) => {
     phone: user.phone || fallback.phone || '',
     email: user.email || fallback.email || '',
     city: user.city || fallback.city || '',
-    address: user.address || user.city || fallback.address || ''
+    address: user.address || user.city || fallback.address || '',
+    gender: user.gender || fallback.gender || '',
+    birthDate: user.birth_date || fallback.birthDate || '',
+    birth_date: user.birth_date || fallback.birth_date || '',
+    accountType: user.account_type || fallback.accountType || '',
+    account_type: user.account_type || fallback.account_type || '',
+    language: user.language || fallback.language || 'Indonesia'
   };
 };
 
@@ -548,6 +566,19 @@ const MARKETING_PENDING = 'Menunggu ACC';
 const MARKETING_ACC = 'ACC';
 const MARKETING_REJECTED = 'Ditolak';
 
+const normalizeMarketingStatus = (raw, { status, orderRejected } = {}) => {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (upper === 'ACC' || upper === 'DISETUJUI' || upper === 'APPROVED') return MARKETING_ACC;
+  if (upper === 'TOLAK' || upper === 'DITOLAK' || upper === 'REJECT' || upper === 'REJECTED') {
+    return MARKETING_REJECTED;
+  }
+  if (upper === 'PENDING' || upper === 'MENUNGGU' || upper === 'MENUNGGU ACC') {
+    return MARKETING_PENDING;
+  }
+  if (status === 'Menunggu ACC Admin') return MARKETING_PENDING;
+  return orderRejected ? MARKETING_REJECTED : MARKETING_ACC;
+};
+
 /**
  * Status backend pesanan (VARCHAR) diterjemahkan ke label yang dipakai
  * tabel pesanan dashboard. Urutan cek penting: 'Menunggu ACC Marketing'
@@ -587,6 +618,7 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
   const shipping = toNumber(order.shipping_cost);
   const subtotal = toNumber(order.subtotal, Math.max(0, total - shipping));
   const dpRow = installments.find((row) => row.type === 'dp');
+  const dp2Row = installments.find((row) => String(row.type || '').toLowerCase().startsWith('cicilan'));
   const pelunasanRow = installments.find((row) => row.type === 'pelunasan');
   // Termin dibagi di atas subtotal produk; ongkir ditagih terpisah.
   const stageBase = subtotal > 0 ? subtotal : total;
@@ -630,6 +662,7 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
   const stagelessPayment =
     payments.filter((payment) => !payment.installment_id).slice(-1)[0] || null;
   const dpPayment = lastPaymentFor(dpRow);
+  const dp2Payment = lastPaymentFor(dp2Row);
   const pelunasanPayment = lastPaymentFor(pelunasanRow);
 
   const isDepositPayment = (p) => {
@@ -642,6 +675,9 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
 
   const isDpDep = isDepositPayment(dpPayment) || String(order.dpBank || '').toLowerCase().includes('deposit') || String(order.dpNote || '').toLowerCase().includes('deposit');
   const dpDateVal = dpPayment?.verified_at || dpPayment?.uploaded_at || dpPayment?.created_at || order.dpPaidAt || order.dpDate || order.dpVerifiedAt || order.dpSubmittedAt || '';
+
+  const isDp2Dep = isDepositPayment(dp2Payment) || String(order.dp2Bank || '').toLowerCase().includes('deposit') || String(order.dp2Note || '').toLowerCase().includes('deposit');
+  const dp2DateVal = dp2Payment?.verified_at || dp2Payment?.uploaded_at || dp2Payment?.created_at || order.dp2PaidAt || order.dp2Date || order.dp2VerifiedAt || order.dp2SubmittedAt || '';
 
   const isPelunasanDep = isDepositPayment(pelunasanPayment) || String(order.pelunasanBank || '').toLowerCase().includes('deposit') || String(order.pelunasanNote || '').toLowerCase().includes('deposit');
   const pelunasanDateVal = pelunasanPayment?.verified_at || pelunasanPayment?.uploaded_at || pelunasanPayment?.created_at || order.pelunasanPaidAt || order.pelunasanDate || order.pelunasanVerifiedAt || order.pelunasanSubmittedAt || '';
@@ -802,7 +838,10 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
     addressId: order.address?.id ?? null,
     addressObject: order.address ? mapAddressToBook(order.address) : null,
     dpInstallmentId: dpRow?.id ?? null,
+    dp2InstallmentId: dp2Row?.id ?? null,
     pelunasanInstallmentId: pelunasanRow?.id ?? null,
+    hasDp2: Boolean(dp2Row),
+    terminCount: installments.length || (dp2Row ? 3 : 2),
     installmentIds: installments.reduce(
       (acc, row) => ({ ...acc, [row.type]: row.id, [`stage-${row.sequence_number}`]: row.id }),
       {}
@@ -814,13 +853,7 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
     date: order.ordered_at || order.created_at ? formatDisplayDate(order.ordered_at || order.created_at) : '',
     dateRaw: order.ordered_at || order.created_at || '',
     status,
-    marketingStatus:
-      order.marketing_status ||
-      (status === 'Menunggu ACC Admin'
-        ? MARKETING_PENDING
-        : orderRejected
-          ? MARKETING_REJECTED
-          : MARKETING_ACC),
+    marketingStatus: normalizeMarketingStatus(order.marketing_status, { status, orderRejected }),
     marketingBy: order.marketing_by || '',
     marketingAt: order.marketing_at || '',
     marketingNote: order.marketing_note || '',
@@ -837,15 +870,19 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
     total,
     paidAmount: paid,
     dpStatus: orderRejected ? 'Ditolak' : stageStatus(dpRow),
+    dp2Status: dp2Row ? (orderRejected ? 'Ditolak' : stageStatus(dp2Row)) : 'Belum',
     pelunasanStatus: stageStatus(pelunasanRow),
     ongkirStatus: stagelessPayment ? normalizePaymentStatus(stagelessPayment.status) : (orderLunas ? 'ACC' : 'Belum'),
     dpProof: mediaUrl(dpPayment?.proof_url || ''),
+    dp2Proof: mediaUrl(dp2Payment?.proof_url || ''),
     pelunasanProof: mediaUrl(pelunasanPayment?.proof_url || ''),
     ongkirProof: mediaUrl(stagelessPayment?.proof_url || ''),
     dpPaymentId: dpPayment?.id ?? null,
+    dp2PaymentId: dp2Payment?.id ?? null,
     pelunasanPaymentId: pelunasanPayment?.id ?? null,
     ongkirPaymentId: stagelessPayment?.id ?? null,
     dpNote: dpPayment?.rejection_reason || dpPayment?.note || order.dpNote || '',
+    dp2Note: dp2Payment?.rejection_reason || dp2Payment?.note || order.dp2Note || '',
     pelunasanNote: pelunasanPayment?.rejection_reason || pelunasanPayment?.note || order.pelunasanNote || '',
     ongkirNote: stagelessPayment?.rejection_reason || stagelessPayment?.note || order.ongkirNote || '',
     isDpDeposit: isDpDep,
@@ -855,6 +892,13 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
     dpSubmittedAt: dpPayment?.uploaded_at || dpPayment?.created_at || order.dpSubmittedAt,
     dpPaidAt: dpDateVal,
     dpDate: dpDateVal,
+    isDp2Deposit: isDp2Dep,
+    dp2Bank: isDp2Dep ? 'Deposit' : (dp2Payment?.bank_name || order.dp2Bank || ''),
+    dp2BankAccount: isDp2Dep ? 'Saldo Deposit' : (dp2Payment?.account_number || order.dp2BankAccount || ''),
+    dp2VerifiedAt: dp2Payment?.verified_at || order.dp2VerifiedAt,
+    dp2SubmittedAt: dp2Payment?.uploaded_at || dp2Payment?.created_at || order.dp2SubmittedAt,
+    dp2PaidAt: dp2DateVal,
+    dp2Date: dp2DateVal,
     isPelunasanDeposit: isPelunasanDep,
     pelunasanBank: isPelunasanDep ? 'Deposit' : (pelunasanPayment?.bank_name || order.pelunasanBank || ''),
     pelunasanBankAccount: isPelunasanDep ? 'Saldo Deposit' : (pelunasanPayment?.account_number || order.pelunasanBankAccount || ''),
@@ -874,6 +918,11 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
     aturSebelumKirim,
     dpPct,
     dpNominal: toNumber(dpRow?.amount),
+    dp2Pct: stageBase > 0 && dp2Row ? Math.round((toNumber(dp2Row.amount) / stageBase) * 100) : 0,
+    dp2Nominal: toNumber(dp2Row?.amount),
+    pelunasanNominal: pelunasanRow
+      ? toNumber(pelunasanRow.amount)
+      : Math.max(0, subtotal - toNumber(dpRow?.amount) - toNumber(dp2Row?.amount)),
     paymentStages: installments
       .map((row, index) => {
         const related = payments.filter((p) => Number(p.installment_id) === Number(row.id));
@@ -897,6 +946,8 @@ export const mapOrderToProjectOrder = (order, user = {}) => {
           payment: lastPay ? {
             id: lastPay.id,
             status: normalizePaymentStatus(lastPay.status),
+            rejectionReason: lastPay.rejection_reason || '',
+            note: lastPay.note || '',
             image: mediaUrl(lastPay.proof_url || ''),
             bank: isDepStage ? 'Deposit' : (lastPay.bank_name || lastPay.bank_account?.bank_name || 'BCA (PT Afathar Niaga Indonesia)'),
             account: isDepStage ? 'Saldo Deposit' : (lastPay.account_number || lastPay.bank_account?.account_number || ''),
@@ -1020,6 +1071,10 @@ export const mapUserToMitra = (user) => {
     phone: user.phone || '',
     city: user.city || '',
     address: user.address || '',
+    gender: user.gender || '',
+    birthDate: user.birth_date || '',
+    accountType: user.account_type || '',
+    language: user.language || 'Indonesia',
     active: user.is_active !== false,
     deposit: toNumber(user.deposit_balance),
     joinedAt: String(user.joined_at || '').slice(0, 10)
@@ -1177,9 +1232,12 @@ export const mapBatchToCore = (batch) => {
     closeDate: closeFormatted,
     closeTime,
     closeTimeDisplay: closeFormatted !== '-' ? `${closeTime} WIB` : '',
-    estimated_shipment: batch.estimated_shipment && !String(batch.estimated_shipment).startsWith('1970')
-      ? String(batch.estimated_shipment).slice(0, 10)
-      : '',
+    estimated_shipment: (() => {
+      const est = batch.estimated_shipment_text || batch.estimated_shipment;
+      if (!est || String(est).startsWith('1970') || String(est) === '-') return '';
+      const str = String(est).trim();
+      return /^\d{4}-\d{2}-\d{2}T/.test(str) ? str.slice(0, 10) : str;
+    })(),
     quotaTarget: 0,
     quotaFilled: toNumber(batch.products_count),
     products_count: toNumber(batch.products_count)

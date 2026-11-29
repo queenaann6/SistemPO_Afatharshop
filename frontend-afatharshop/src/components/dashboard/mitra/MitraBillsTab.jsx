@@ -72,10 +72,14 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
           const isLast = sIdx === stages.length - 1;
           const billAmount = isLast ? amount + (ongkirSettled ? 0 : ongkirNominal) : amount;
 
+          const stLower = st.toLowerCase();
+          const isStgRejected = stLower.includes('tolak') || stLower.includes('reject');
+          const isStgWaiting = stLower.includes('menunggu') || stLower.includes('pending');
+
           let status = 'Belum Bayar';
           if (isFirst && isPendingAcc) status = 'Menunggu ACC Admin';
-          else if (st === 'Menunggu Verifikasi' || stg.proof) status = 'Menunggu Verifikasi Finance';
-          else if (st === 'Ditolak') status = 'Ditolak Finance (Upload Ulang)';
+          else if (isStgRejected) status = 'Ditolak Finance (Upload Ulang)';
+          else if (isStgWaiting || (!isStgRejected && stg.proof)) status = 'Menunggu Verifikasi Finance';
 
           const label = (stg.label && !/^cicilan/i.test(stg.label))
             ? stg.label
@@ -113,17 +117,15 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
         isFullySettled;
       if (dpNominal > 0 && !dpIsAcc) {
         let status = 'Belum Bayar';
+        const dpStLower = String(order.dpStatus || '').toLowerCase();
+        const isDpRejected = dpStLower.includes('tolak') || dpStLower.includes('reject');
+        const isDpWaiting = dpStLower.includes('menunggu') || dpStLower.includes('pending');
         if (isPendingAcc) {
           status = 'Menunggu ACC Admin';
-        } else if (
-          order.dpStatus === 'MENUNGGU' ||
-          order.dpStatus === 'menunggu' ||
-          order.dpStatus === 'Menunggu Verifikasi' ||
-          order.dpProof
-        ) {
-          status = 'Menunggu Verifikasi Finance';
-        } else if (order.dpStatus === 'TOLAK' || order.dpStatus === 'tolak') {
+        } else if (isDpRejected) {
           status = 'Ditolak Finance (Upload Ulang)';
+        } else if (isDpWaiting || order.dpProof) {
+          status = 'Menunggu Verifikasi Finance';
         }
         derived.push({
           id: `bill-dp-${orderNo}`,
@@ -157,15 +159,13 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
         isFullySettled;
       if (pelunasanNominal > 0 && !pelunasanIsAcc) {
         let status = 'Belum Bayar';
-        if (
-          order.pelunasanStatus === 'MENUNGGU' ||
-          order.pelunasanStatus === 'menunggu' ||
-          order.pelunasanStatus === 'Menunggu Verifikasi' ||
-          order.pelunasanProof
-        ) {
-          status = 'Menunggu Verifikasi Finance';
-        } else if (order.pelunasanStatus === 'TOLAK' || order.pelunasanStatus === 'tolak') {
+        const pelStLower = String(order.pelunasanStatus || '').toLowerCase();
+        const isPelRejected = pelStLower.includes('tolak') || pelStLower.includes('reject');
+        const isPelWaiting = pelStLower.includes('menunggu') || pelStLower.includes('pending');
+        if (isPelRejected) {
           status = 'Ditolak Finance (Upload Ulang)';
+        } else if (isPelWaiting || order.pelunasanProof) {
+          status = 'Menunggu Verifikasi Finance';
         }
         derived.push({
           id: `bill-pelunasan-${orderNo}`,
@@ -194,11 +194,12 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
         isFullySettled;
       if (ongkirNominal > 0 && !ongkirIsAcc) {
         let status = 'Belum Bayar';
-        if (
-          order.ongkirStatus === 'MENUNGGU' ||
-          order.ongkirStatus === 'menunggu' ||
-          order.ongkirProof
-        ) {
+        const ongStLower = String(order.ongkirStatus || '').toLowerCase();
+        const isOngRejected = ongStLower.includes('tolak') || ongStLower.includes('reject');
+        const isOngWaiting = ongStLower.includes('menunggu') || ongStLower.includes('pending');
+        if (isOngRejected) {
+          status = 'Ditolak Finance (Upload Ulang)';
+        } else if (isOngWaiting || order.ongkirProof) {
           status = 'Menunggu Verifikasi Finance';
         }
         derived.push({
@@ -302,14 +303,14 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
   }, [bills, appliedRange]);
 
   const totalBelumBayar = filteredBills.reduce(
-    (sum, b) => (b.status === 'Belum Bayar' ? sum + b.amount : sum),
+    (sum, b) => (b.status === 'Belum Bayar' || b.status === 'Ditolak Finance (Upload Ulang)' ? sum + b.amount : sum),
     0
   );
 
   const overdueBills = useMemo(
     () =>
       filteredBills.filter(
-        (b) => b.status === 'Belum Bayar' && dueIso(b) && dueIso(b) < todayIso
+        (b) => (b.status === 'Belum Bayar' || b.status === 'Ditolak Finance (Upload Ulang)') && dueIso(b) && dueIso(b) < todayIso
       ),
     [filteredBills, todayIso]
   );
@@ -551,7 +552,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
           Tagihan
         </h2>
         <span className="text-xs text-stone-500 font-semibold">
-          {filteredBills.filter((b) => b.status === 'Belum Bayar').length} tagihan aktif
+          {filteredBills.filter((b) => b.status === 'Belum Bayar' || b.status === 'Ditolak Finance (Upload Ulang)').length} tagihan aktif
         </span>
       </div>
 
@@ -679,7 +680,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                     >
                       <PrinterIcon className="w-3.5 h-3.5" />
                     </button>
-                    {bill.status === 'Belum Bayar' ? (
+                    {bill.status === 'Belum Bayar' || bill.status === 'Ditolak Finance (Upload Ulang)' ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -690,13 +691,17 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                           setPayMethod(bill.billType === 'ongkir' ? 'transfer' : 'deposit');
                           setSelectedPayBill(bill);
                         }}
-                        className="bg-[#6B1416] hover:bg-[#520C0E] text-white px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                        className={`${
+                          bill.status === 'Ditolak Finance (Upload Ulang)'
+                            ? 'bg-rose-600 hover:bg-rose-700'
+                            : 'bg-[#6B1416] hover:bg-[#520C0E]'
+                        } text-white px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap`}
                       >
-                        Bayar / Bukti
+                        {bill.status === 'Ditolak Finance (Upload Ulang)' ? 'Upload Ulang Bukti' : 'Bayar / Bukti'}
                       </button>
                     ) : bill.status === 'Menunggu ACC Admin' ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg whitespace-nowrap">
-                        ⏳ Menunggu ACC
+                        Menunggu ACC
                       </span>
                     ) : (
                       <button
@@ -798,7 +803,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-xs text-stone-900">💰 Saldo Deposit</span>
+                        <span className="font-bold text-xs text-stone-900">Saldo Deposit</span>
                         {payMethod === 'deposit' && <CheckIcon className="w-3.5 h-3.5 text-emerald-600" />}
                       </div>
                       <p className="text-[11px] text-emerald-700 font-semibold mt-1">
@@ -819,7 +824,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-xs text-stone-900">🏦 Transfer Bank</span>
+                        <span className="font-bold text-xs text-stone-900">Transfer Bank</span>
                         {payMethod === 'transfer' && <CheckIcon className="w-3.5 h-3.5 text-[#6B1416]" />}
                       </div>
                       <p className="text-[11px] text-stone-500 mt-1">Upload bukti transfer</p>
@@ -830,14 +835,11 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                 {/* Opsi 1: Bayar dengan Saldo Deposit */}
                 {payMethod === 'deposit' && (
                   <div className="p-4 bg-emerald-50/80 rounded-2xl border border-emerald-200 space-y-3">
-                    <div className="flex items-start gap-2">
-                      <span className="text-base">⚡</span>
-                      <div>
-                        <p className="font-bold text-emerald-900 text-xs">Pelunasan Instan & Otomatis</p>
-                        <p className="text-[11px] text-emerald-700 mt-0.5 leading-relaxed">
-                          Tidak perlu transfer manual dan tidak perlu upload bukti transfer. Tagihan langsung berstatus <b>Lunas</b> saat dikonfirmasi.
-                        </p>
-                      </div>
+                    <div>
+                      <p className="font-bold text-emerald-900 text-xs">Pelunasan Instan & Otomatis</p>
+                      <p className="text-[11px] text-emerald-700 mt-0.5 leading-relaxed">
+                        Tidak perlu transfer manual dan tidak perlu upload bukti transfer. Tagihan langsung berstatus <b>Lunas</b> saat dikonfirmasi.
+                      </p>
                     </div>
 
                     {userBalance >= selectedPayBill.amount ? (
@@ -857,7 +859,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                       </div>
                     ) : (
                       <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-[11px]">
-                        ⚠️ Saldo deposit Anda ({formatRp(userBalance)}) tidak mencukupi untuk tagihan ini ({formatRp(selectedPayBill.amount)}). Silakan gunakan metode <b>Transfer Bank</b> atau top-up saldo deposit Anda terlebih dahulu.
+                        Saldo deposit Anda ({formatRp(userBalance)}) tidak mencukupi untuk tagihan ini ({formatRp(selectedPayBill.amount)}). Silakan gunakan metode <b>Transfer Bank</b> atau top-up saldo deposit Anda terlebih dahulu.
                       </div>
                     )}
                   </div>
@@ -1009,8 +1011,8 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                     }`}
                   >
                     {previewProof.status === 'Lunas'
-                      ? '✓ Disetujui Admin Finance'
-                      : '⏳ Menunggu Verifikasi Finance'}
+                      ? 'Disetujui Admin Finance'
+                      : 'Menunggu Verifikasi Finance'}
                   </span>
                 </div>
               </div>

@@ -25,6 +25,7 @@ export default function FinanceMitraTab({
   setMitraDetailId = () => {},
   toggleMitra = () => {},
   deleteMitra = () => {},
+  canDeleteMitra = false,
   blankMitra = { name: '', email: '', phone: '', address: '', city: '', level: 'Mitra', active: true, deposit: 0 }
 }) {
   const pendingMitra = mitraRows.filter((m) => !m.active);
@@ -131,13 +132,15 @@ export default function FinanceMitraTab({
                     >
                       {m.active ? 'Nonaktifkan' : 'ACC / Aktifkan'}
                     </Button>
-                    <Button
-                      size="xs"
-                      variant="danger"
-                      onClick={() => deleteMitra(m)}
-                    >
-                      Hapus
-                    </Button>
+                    {canDeleteMitra && (
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        onClick={() => deleteMitra(m)}
+                      >
+                        Hapus
+                      </Button>
+                    )}
                   </div>
                 </td>
               </tr>

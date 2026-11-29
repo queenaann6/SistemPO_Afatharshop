@@ -186,6 +186,13 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
     // tetap: produk boleh punya skema 2 atau 3 termin berbeda.
     const schemeDpPct = dpPercentFor(order, dpPercentFor(matchedProduct, DEFAULT_DP_PCT));
     const dpNominal = num(order.dpNominal) || Math.round((subtotal * schemeDpPct) / 100);
+    const hasDp2 = Boolean(
+      order.hasDp2 ||
+      num(order.dp2Nominal) > 0 ||
+      (Array.isArray(order.paymentStages) && order.paymentStages.length >= 3)
+    );
+    const dp2Pct = num(order.dp2Pct) || (hasDp2 && Array.isArray(order.paymentStages) && order.paymentStages[1] ? num(order.paymentStages[1].pct) : 0);
+    const dp2Nominal = num(order.dp2Nominal) || (hasDp2 && dp2Pct > 0 ? Math.round((subtotal * dp2Pct) / 100) : 0);
     const flags = statusFlags(order.status);
     const date = parseProjectDate(order.date);
     const hasShipping = order.ongkir !== undefined && order.ongkir !== null && order.ongkir !== '';
@@ -224,7 +231,9 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       invoiceNumber: order.invoiceNumber || '',
       dbStatus: order.dbStatus || '',
       dpInstallmentId: order.dpInstallmentId ?? null,
+      dp2InstallmentId: order.dp2InstallmentId ?? null,
       pelunasanInstallmentId: order.pelunasanInstallmentId ?? null,
+      hasDp2,
       installmentIds: order.installmentIds || {},
       addressId: order.addressId ?? null,
       addressObject: order.addressObject ?? null,
@@ -255,7 +264,12 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
         items.reduce((sum, item) => sum + num(item.addon) * num(item.qty), 0),
       dpPct: schemeDpPct,
       dpNominal,
-      pelunasanNominal: Math.max(0, subtotal - dpNominal),
+      dp2Pct,
+      dp2Nominal,
+      pelunasanNominal:
+        order.pelunasanNominal !== undefined && order.pelunasanNominal !== null
+          ? num(order.pelunasanNominal)
+          : Math.max(0, subtotal - dpNominal - dp2Nominal),
       paymentStages: paymentPlan,
       // Rincian termin dari invoice backend (id installment, status, bukti) —
       // dipertahankan utuh supaya dashboard mitra terhubung ke invoice.
@@ -271,6 +285,16 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       dpSubmittedAt: order.dpSubmittedAt ? parseProjectDate(order.dpSubmittedAt) : '',
       dpVerifiedBy: flags.dpPaid ? 'Admin Finance' : '',
       dpVerifiedAt: order.dpVerifiedAt ? parseProjectDate(order.dpVerifiedAt) : (flags.dpPaid ? date : ''),
+      dp2Status: order.dp2Status || (flags.paid ? PAY.ACC : PAY.BELUM),
+      dp2Proof: order.dp2Proof || '',
+      dp2PaymentId: order.dp2PaymentId ?? null,
+      dp2Bank: order.dp2Bank || '',
+      dp2BankAccount: order.dp2BankAccount || '',
+      dp2Note: order.dp2Note || '',
+      isDp2Deposit: Boolean(order.isDp2Deposit),
+      dp2SubmittedAt: order.dp2SubmittedAt ? parseProjectDate(order.dp2SubmittedAt) : '',
+      dp2VerifiedBy: order.dp2Status === PAY.ACC ? 'Admin Finance' : '',
+      dp2VerifiedAt: order.dp2VerifiedAt ? parseProjectDate(order.dp2VerifiedAt) : '',
       pelunasanStatus: order.pelunasanStatus || (flags.paid ? PAY.ACC : PAY.BELUM),
       pelunasanProof: order.pelunasanProof || '',
       pelunasanPaymentId: order.pelunasanPaymentId ?? null,
@@ -304,13 +328,16 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       shippedAt: order.shippedAt ? parseProjectDate(order.shippedAt) : (flags.shipped ? date : ''),
       receivedAt: order.receivedAt ? parseProjectDate(order.receivedAt) : (flags.done ? date : ''),
       shipStatus: flags.done ? SHIP.DITERIMA : flags.shipped ? SHIP.DIKIRIM : flags.paid ? SHIP.SIAP : SHIP.BELUM,
-      marketingStatus: order.marketingStatus
-        ? order.marketingStatus
-        : flags.rejected
-          ? (flags.done ? MKT.TOLAK : MKT.ACC)
-          : flags.dpPaid
-            ? MKT.ACC
-            : MKT.PENDING,
+      marketingStatus: (() => {
+        const raw = String(order.marketingStatus || '').trim().toUpperCase();
+        if (['PENDING', 'MENUNGGU', 'MENUNGGU ACC'].includes(raw)) return MKT.PENDING;
+        if (['ACC', 'APPROVED', 'DISETUJUI'].includes(raw)) return MKT.ACC;
+        if (['TOLAK', 'DITOLAK', 'REJECTED'].includes(raw)) return MKT.TOLAK;
+        if (order.marketingStatus) return order.marketingStatus;
+        if (flags.rejected) return MKT.TOLAK;
+        if (flags.dpPaid) return MKT.ACC;
+        return MKT.PENDING;
+      })(),
 
       marketingNote: order.marketingNote || '',
       marketingBy: order.marketingBy || (flags.dpPaid ? 'Admin Marketing' : ''),
@@ -359,11 +386,16 @@ const SERVER_MONEY_FIELDS = [
   'addonNominal',
   'dpPct',
   'dpNominal',
+  'hasDp2',
+  'dp2Pct',
+  'dp2Nominal',
+  'dp2Status',
   'pelunasanNominal',
   'paymentStages',
   'stageDetails',
   'installmentIds',
   'dpInstallmentId',
+  'dp2InstallmentId',
   'pelunasanInstallmentId',
   'invoiceId',
   'invoiceNumber',
@@ -469,7 +501,22 @@ export const coreOrdersToProject = (coreOrders) =>
       total: num(order.subtotal) + num(order.ongkir),
       dpNominal: num(order.dpNominal),
       dpPct: num(order.dpPct) || Math.round((num(order.dpNominal) / Math.max(1, num(order.subtotal))) * 100),
-      pelunasanNominal: Math.max(0, num(order.subtotal) - num(order.dpNominal)),
+      hasDp2: !!order.hasDp2,
+      dp2Nominal: num(order.dp2Nominal),
+      dp2Pct: num(order.dp2Pct),
+      dp2Status: order.dp2Status,
+      dp2Proof: order.dp2Proof,
+      dp2Bank: order.dp2Bank,
+      dp2BankAccount: order.dp2BankAccount || '',
+      dp2Note: order.dp2Note,
+      dp2SubmittedAt: order.dp2SubmittedAt,
+      dp2PaymentId: order.dp2PaymentId ?? null,
+      dp2InstallmentId: order.dp2InstallmentId ?? null,
+      isDp2Deposit: !!order.isDp2Deposit,
+      pelunasanNominal:
+        order.pelunasanNominal !== undefined && order.pelunasanNominal !== null
+          ? num(order.pelunasanNominal)
+          : Math.max(0, num(order.subtotal) - num(order.dpNominal) - num(order.dp2Nominal)),
       addonNominal: num(order.addonNominal),
       pelunasanDueDate: meta.pelunasanDueDate || '',
       sisaTagihan:
@@ -560,16 +607,19 @@ export const projectProductsToCore = (products) =>
     // dipakai checkout dan sinkronisasi stok. Kombinasi model x warna x ukuran hanya
     // dipakai untuk produk yang belum punya varian tersimpan.
     const savedVariants = (Array.isArray(product.variants) ? product.variants : [])
-      .filter((v) => Number.isFinite(Number(v?.id)) && Number(v.id) > 0)
+      .filter((v) => v != null && (Number.isFinite(Number(v?.id)) || v?.size || v?.color || v?.model))
       .map((v) => ({
-        id: Number(v.id),
+        id: Number.isFinite(Number(v?.id)) && Number(v.id) > 0 ? Number(v.id) : v.id,
         color: v.color || 'Default',
         model: v.model || 'Reguler',
         size: String(v.size ?? ''),
+        sku: v.sku || '',
         price: priceFor(v.price),
         addon: num(v.addon ?? v.addon_fee),
-        stock: num(v.stock),
-        used: num(v.used)
+        quota: v.quota != null ? num(v.quota) : num(v.stock),
+        stock: v.stock != null ? num(v.stock) : num(v.quota),
+        used: num(v.used),
+        is_active: v.is_active !== undefined ? !!v.is_active : true
       }));
 
     const combos = [];
@@ -586,24 +636,49 @@ export const projectProductsToCore = (products) =>
               color: colorNameOf(color),
               model: model.name || 'Reguler',
               size: String(size),
+              sku: '',
               price: modelPrice,
               addon: modelAddon,
-              used: 0
+              quota: 0,
+              used: 0,
+              is_active: true
             });
           });
         });
       });
     }
     const stockQuota = num(product.stockQuota);
-    const totalQuota = Math.max(stockQuota, combos.length);
-    const baseQuota = Math.floor(totalQuota / Math.max(1, combos.length));
-    const remainder = totalQuota - baseQuota * combos.length;
-    const variants = combos.map((variant, index) => ({
-      ...variant,
-      quota: Math.max(1, baseQuota + (index < remainder ? 1 : 0))
-    }));
+    const hasPerVariantQuota = savedVariants.length > 0 && savedVariants.some((v) => v.quota > 0 || v.stock > 0);
+    let variants;
+    if (hasPerVariantQuota) {
+      variants = combos.map((variant) => ({
+        ...variant,
+        quota: variant.quota > 0 ? variant.quota : variant.stock
+      }));
+    } else {
+      const totalQuota = Math.max(stockQuota, combos.length);
+      const baseQuota = Math.floor(totalQuota / Math.max(1, combos.length));
+      const remainder = totalQuota - baseQuota * combos.length;
+      variants = combos.map((variant, index) => ({
+        ...variant,
+        quota: Math.max(1, baseQuota + (index < remainder ? 1 : 0))
+      }));
+    }
     const closeDate = parseProjectDate(product.tutupPO || product.tutupPODetail);
     const closeTimeMatch = String(product.tutupPODetail || product.tutupPO || '').match(/pukul\s+(\d{1,2}:\d{2})/i);
+    const rawSeries = product.rawSeries !== undefined ? product.rawSeries : (product.articleCode || '');
+    const readyEstText = product.estimatedShipmentText || (product.estimatedShipment && product.estimatedShipment !== '-' ? product.estimatedShipment : '') || product.shipmentIso || '-';
+    const resolvedOptions = product.options && typeof product.options === 'object'
+      ? {
+          models: Array.isArray(product.options.models) && product.options.models.length ? product.options.models : models.map((model) => ({ name: model.name || 'Reguler' })),
+          sizes: Array.isArray(product.options.sizes) && product.options.sizes.length ? product.options.sizes.map((s) => String(s)) : sizes.map((size) => String(size)),
+          colors: Array.isArray(product.options.colors) && product.options.colors.length ? product.options.colors : colors.map((color) => ({ name: colorNameOf(color), hex: colorHexOf(color) }))
+        }
+      : {
+          models: models.map((model) => ({ name: model.name || 'Reguler' })),
+          sizes: sizes.map((size) => String(size)),
+          colors: colors.map((color) => ({ name: colorNameOf(color), hex: colorHexOf(color) }))
+        };
     return {
       id: `p-${product.id}`,
       projectId: product.id,
@@ -615,6 +690,10 @@ export const projectProductsToCore = (products) =>
       category_id: product.category_id ?? product.backendMeta?.categoryId ?? null,
       po_batch_id: product.po_batch_id ?? product.backendMeta?.batch?.id ?? null,
       batch: product.batch || product.backendMeta?.batch?.name || '',
+      series: rawSeries,
+      rawSeries,
+      materialDetail: product.materialDetail || product.material || '',
+      saleQuota: product.saleQuota != null ? product.saleQuota : '',
       price: num(product.price),
       hpp: Math.round(num(product.price) * 0.62),
       isSale: !!product.isSale,
@@ -622,14 +701,16 @@ export const projectProductsToCore = (products) =>
       originalPrice: num(product.originalPrice) || 0,
       openDate: product.openDate ? parseProjectDate(product.openDate) : '',
       closeDate,
-      closeTime: closeTimeMatch ? closeTimeMatch[1] : '',
+      closeTime: product.closeTime || (closeTimeMatch ? closeTimeMatch[1] : ''),
       status: product.status === 'closed' || product.status === 'closed_po' || product.isClosedPO === true ? 'closed' : 'open',
-      readyEstimate: product.estimatedShipment || '-',
+      readyEstimate: readyEstText,
+      shipmentIso: product.shipmentIso || null,
+      estimatedShipmentText: product.estimatedShipmentText || null,
       terms: `DP ${dpPercentFor(product)}% saat checkout · pelunasan sebelum kirim`,
       dpPct: clampPercent(dpPercentFor(product)),
       pelunasanDueDate: product.pelunasanDueDate ? parseProjectDate(product.pelunasanDueDate) : '',
       paymentStages: normalizePaymentStages(product.paymentStages),
-      description: product.descriptionDetailed?.summary || product.sku || '',
+      description: product.description || product.descriptionDetailed?.summary || '',
       image: product.image || FALLBACK_IMAGE,
       image2: product.image2 || product.thumbnails?.[1] || '',
       image3: product.image3 || product.thumbnails?.[2] || '',
@@ -640,11 +721,7 @@ export const projectProductsToCore = (products) =>
       reelUrl: product.reelUrl || product.reel_url || product.videoUrl || '',
       videoUrl: product.videoUrl || product.reelUrl || product.reel_url || '',
       createdAt: todayISO(),
-      options: {
-        models: models.map((model) => ({ name: model.name || 'Reguler' })),
-        sizes: sizes.map((size) => String(size)),
-        colors: colors.map((color) => ({ name: colorNameOf(color), hex: colorHexOf(color) }))
-      },
+      options: resolvedOptions,
       variants
     };
   });
@@ -709,12 +786,19 @@ export const coreProductsToProject = (coreProducts, prevProducts) => {
       id: finalId,
       backendId: pBackendId || base?.backendId || null,
       title: product.title,
-      series: base?.series || 'PRE-ORDER COLLECTION • 2027 SERIES',
+      series: product.series !== undefined ? product.series : (base?.rawSeries ?? base?.series ?? 'PRE-ORDER COLLECTION • 2027 SERIES'),
+      rawSeries: product.rawSeries !== undefined ? product.rawSeries : (product.series !== undefined ? product.series : (base?.rawSeries ?? '')),
       sku: base?.sku || product.title,
+      materialDetail: product.materialDetail !== undefined ? product.materialDetail : (base?.materialDetail || base?.material || ''),
+      material: product.materialDetail !== undefined ? product.materialDetail : (base?.material || base?.materialDetail || ''),
+      saleQuota: product.saleQuota !== undefined ? product.saleQuota : (base?.saleQuota ?? ''),
       brand: brandName,
       brand_id: product.brand_id ?? base?.brand_id ?? null,
       brandId,
       category: product.category || 'Gamis & Abaya',
+      category_id: product.category_id ?? base?.category_id ?? null,
+      po_batch_id: product.po_batch_id ?? base?.po_batch_id ?? null,
+      batch: product.batch ?? base?.batch ?? '',
       price: basePrice,
       priceMin: basePrice,
       priceMax: maxPrice,
@@ -725,39 +809,51 @@ export const coreProductsToProject = (coreProducts, prevProducts) => {
       isClosedPO: product.status === 'closed' || product.status === 'closed_po' || product.isClosedPO === true,
       statusLabel: product.status === 'closed' || product.status === 'closed_po' || product.isClosedPO === true ? 'PO Ditutup' : 'Open Pre-Order',
       tutupPO: longDate(product.closeDate),
+      closeTime: product.closeTime || base?.closeTime || '',
       tutupPODetail: product.closeTime
         ? `${longDate(product.closeDate)} pukul ${product.closeTime} WIB`
         : base?.tutupPODetail || `${longDate(product.closeDate)} pukul 23:59 WIB`,
       estimatedShipment: product.readyEstimate || '-',
+      shipmentIso: product.shipmentIso !== undefined ? product.shipmentIso : (base?.shipmentIso ?? null),
+      estimatedShipmentText: product.estimatedShipmentText !== undefined ? product.estimatedShipmentText : (product.readyEstimate && product.readyEstimate !== '-' ? product.readyEstimate : (base?.estimatedShipmentText ?? null)),
       overlayText: `Tutup PO ${longDate(product.closeDate)}`,
       minDpPercent: dpPct,
       dpPct,
       terminCount: stages.length,
-      pelunasanDueDate: product.pelunasanDueDate || base?.pelunasanDueDate || '',
-      openDate: product.openDate || base?.openDate || '',
-      stockQuota: base && base.stockQuota != null ? base.stockQuota : quotaSum,
+      pelunasanDueDate: product.pelunasanDueDate !== undefined ? product.pelunasanDueDate : (base?.pelunasanDueDate || ''),
+      openDate: product.openDate !== undefined ? product.openDate : (base?.openDate || ''),
+      stockQuota: quotaSum,
       paymentStages: stages,
+      options: product.options || base?.options,
       models: mergedModels.length ? mergedModels : DEFAULT_MODELS,
       sizes: mergedSizes.length ? mergedSizes : DEFAULT_SIZES,
       colors: mergedColors.length ? mergedColors : DEFAULT_COLORS,
       variants: variants.map((v) => ({
         id: v.id,
+        sku: v.sku || '',
         color: v.color,
         model: v.model,
         size: String(v.size ?? ''),
         price: priceOfVariant(v),
-        addon: addonOfVariant(v)
+        addon: addonOfVariant(v),
+        quota: num(v.quota ?? v.stock),
+        stock: num(v.stock ?? v.quota),
+        is_active: v.is_active !== undefined ? !!v.is_active : true
       })),
       image: product.image || base?.image || FALLBACK_IMAGE,
-      image2: product.image2 || base?.image2 || '',
-      image3: product.image3 || base?.image3 || '',
-      image4: product.image4 || base?.image4 || '',
-      image5: product.image5 || base?.image5 || '',
-      image6: product.image6 || base?.image6 || '',
+      image2: product.image2 !== undefined ? product.image2 : (base?.image2 || ''),
+      image3: product.image3 !== undefined ? product.image3 : (base?.image3 || ''),
+      image4: product.image4 !== undefined ? product.image4 : (base?.image4 || ''),
+      image5: product.image5 !== undefined ? product.image5 : (base?.image5 || ''),
+      image6: product.image6 !== undefined ? product.image6 : (base?.image6 || ''),
       thumbnails: Array.isArray(product.thumbnails) && product.thumbnails.length ? product.thumbnails : (base?.thumbnails || [product.image || FALLBACK_IMAGE]),
-      reelUrl: product.reelUrl || product.reel_url || base?.reelUrl || '',
-      videoUrl: product.videoUrl || product.reelUrl || base?.videoUrl || '',
-      descriptionDetailed: base?.descriptionDetailed || { summary: product.description || '' },
+      reelUrl: product.reelUrl !== undefined ? product.reelUrl : (product.reel_url !== undefined ? product.reel_url : (base?.reelUrl || '')),
+      videoUrl: product.videoUrl !== undefined ? product.videoUrl : (product.reelUrl || base?.videoUrl || ''),
+      description: product.description !== undefined ? product.description : (base?.description || ''),
+      descriptionDetailed: {
+        ...(base?.descriptionDetailed || {}),
+        summary: product.description !== undefined ? product.description : (base?.descriptionDetailed?.summary || '')
+      },
       store: base?.store || DEFAULT_STORE
     };
   });
@@ -864,19 +960,30 @@ export const couriersToCore = (couriers) =>
 export const paymentToCorePatch = (order, payment) => {
   const stageHint = String(payment?.stage || '').toLowerCase();
   const title = String(payment?.title || '').toLowerCase();
-  const kind = ['dp', 'pelunasan', 'ongkir'].includes(stageHint)
-    ? stageHint
-    : title.includes('ongkir')
-      ? 'ongkir'
-      : title.includes('pelunasan') || title.includes('lunas')
-        ? 'pelunasan'
-        : title.includes('dp')
-          ? 'dp'
-          : !order.dpStatus || order.dpStatus !== PAY.ACC
+  const isDp2Hint =
+    stageHint === 'dp2' ||
+    stageHint === 'dp 2' ||
+    stageHint.startsWith('cicilan') ||
+    title.includes('dp 2') ||
+    title.includes('dp2') ||
+    title.includes('cicilan');
+  const kind = isDp2Hint
+    ? 'dp2'
+    : ['dp', 'pelunasan', 'ongkir'].includes(stageHint)
+      ? stageHint
+      : title.includes('ongkir')
+        ? 'ongkir'
+        : title.includes('pelunasan') || title.includes('lunas')
+          ? 'pelunasan'
+          : title.includes('dp')
             ? 'dp'
-            : order.pelunasanStatus !== PAY.ACC
-              ? 'pelunasan'
-              : 'ongkir';
+            : !order.dpStatus || order.dpStatus !== PAY.ACC
+              ? 'dp'
+              : order.hasDp2 && order.dp2Status !== PAY.ACC
+                ? 'dp2'
+                : order.pelunasanStatus !== PAY.ACC
+                  ? 'pelunasan'
+                  : 'ongkir';
 
   if (kind === 'dp') {
     return {
@@ -887,6 +994,17 @@ export const paymentToCorePatch = (order, payment) => {
       dpNote: payment.note || '',
       dpSubmittedAt: todayISO(),
       ...(payment.paymentId ? { dpPaymentId: payment.paymentId } : {})
+    };
+  }
+  if (kind === 'dp2') {
+    return {
+      dp2Status: PAY.MENUNGGU,
+      dp2Proof: payment.image || '',
+      dp2Nominal: num(payment.nominal) || order.dp2Nominal,
+      dp2Bank: payment.bank || '',
+      dp2Note: payment.note || '',
+      dp2SubmittedAt: todayISO(),
+      ...(payment.paymentId ? { dp2PaymentId: payment.paymentId } : {})
     };
   }
   if (kind === 'pelunasan') {

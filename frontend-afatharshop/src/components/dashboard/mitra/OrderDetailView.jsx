@@ -42,6 +42,8 @@ export default function OrderDetailView({
   onUploadPayment,
   onPayWithDeposit,
   currentUser,
+  products = [],
+  brands = [],
   isClosedPOProp,
   adminBankAccounts = [],
   adminCouriers = [],
@@ -465,6 +467,10 @@ export default function OrderDetailView({
   const buildPaymentsFromOrder = (ord) => {
     const map = {};
     if (!ord) return map;
+    const isRejectedStr = (s) => {
+      const lower = String(s || '').toLowerCase();
+      return lower.includes('tolak') || lower.includes('reject');
+    };
 
     // Check DP
     const isDpAcc =
@@ -476,13 +482,26 @@ export default function OrderDetailView({
       ord.status === 'Siap Kirim' ||
       ord.status === 'Selesai' ||
       (typeof ord.paymentStatus === 'string' && ord.paymentStatus.includes('Lunas'));
+    const isDpRejected = !isDpAcc && isRejectedStr(ord.dpStatus);
     const isDpMenunggu =
-      ord.dpStatus === 'Menunggu Verifikasi' ||
-      ord.dpStatus === 'Menunggu Validasi' ||
-      ord.dpStatus === 'menunggu';
+      !isDpAcc &&
+      !isDpRejected &&
+      (ord.dpStatus === 'Menunggu Verifikasi' ||
+        ord.dpStatus === 'Menunggu Validasi' ||
+        ord.dpStatus === 'menunggu');
     const hasDpProof = Boolean(ord.dpProof);
 
-    if (hasDpProof || isDpAcc || isDpMenunggu) {
+    if (isDpRejected) {
+      map.dp = {
+        title: 'DP',
+        nominal: Number(ord.dpNominal) || 0,
+        bank: ord.dpBank || 'BCA (PT Afathar Niaga Indonesia)',
+        status: 'Ditolak',
+        image: '',
+        date: ord.dpSubmittedAt || ord.date || '',
+        note: ord.dpNote || ''
+      };
+    } else if (hasDpProof || isDpAcc || isDpMenunggu) {
       map.dp = {
         title: 'DP',
         nominal: Number(ord.dpNominal) || 0,
@@ -494,6 +513,45 @@ export default function OrderDetailView({
       };
     }
 
+    // Check DP 2 / Cicilan
+    if (ord.hasDp2 || Number(ord.dp2Nominal) > 0) {
+      const isDp2Acc =
+        ord.dp2Status === 'ACC' ||
+        ord.dp2Status === 'acc' ||
+        ord.dp2Status === 'Lunas' ||
+        ord.dp2Status === 'lunas' ||
+        ord.status === 'Selesai';
+      const isDp2Rejected = !isDp2Acc && isRejectedStr(ord.dp2Status);
+      const isDp2Menunggu =
+        !isDp2Acc &&
+        !isDp2Rejected &&
+        (ord.dp2Status === 'Menunggu Verifikasi' ||
+          ord.dp2Status === 'Menunggu Validasi' ||
+          ord.dp2Status === 'menunggu');
+      const hasDp2Proof = Boolean(ord.dp2Proof);
+      if (isDp2Rejected) {
+        map.cicilan_1 = {
+          title: 'DP 2',
+          nominal: Number(ord.dp2Nominal) || 0,
+          bank: ord.dp2Bank || 'BCA (PT Afathar Niaga Indonesia)',
+          status: 'Ditolak',
+          image: '',
+          date: ord.dp2SubmittedAt || ord.date || '',
+          note: ord.dp2Note || ''
+        };
+      } else if (hasDp2Proof || isDp2Acc || isDp2Menunggu) {
+        map.cicilan_1 = {
+          title: 'DP 2',
+          nominal: Number(ord.dp2Nominal) || 0,
+          bank: ord.dp2Bank || 'BCA (PT Afathar Niaga Indonesia)',
+          status: isDp2Acc ? 'Lunas' : 'Menunggu Validasi',
+          image: ord.dp2Proof || '',
+          date: ord.dp2SubmittedAt || ord.date || '',
+          note: ord.dp2Note || ''
+        };
+      }
+    }
+
     // Check Pelunasan
     const isPelunasanAcc =
       ord.pelunasanStatus === 'ACC' ||
@@ -501,13 +559,26 @@ export default function OrderDetailView({
       ord.pelunasanStatus === 'Lunas' ||
       ord.pelunasanStatus === 'lunas' ||
       ord.status === 'Selesai';
+    const isPelunasanRejected = !isPelunasanAcc && isRejectedStr(ord.pelunasanStatus);
     const isPelunasanMenunggu =
-      ord.pelunasanStatus === 'Menunggu Verifikasi' ||
-      ord.pelunasanStatus === 'Menunggu Validasi' ||
-      ord.pelunasanStatus === 'menunggu';
+      !isPelunasanAcc &&
+      !isPelunasanRejected &&
+      (ord.pelunasanStatus === 'Menunggu Verifikasi' ||
+        ord.pelunasanStatus === 'Menunggu Validasi' ||
+        ord.pelunasanStatus === 'menunggu');
     const hasPelunasanProof = Boolean(ord.pelunasanProof);
 
-    if (hasPelunasanProof || isPelunasanAcc || isPelunasanMenunggu) {
+    if (isPelunasanRejected) {
+      map.pelunasan = {
+        title: 'Pelunasan',
+        nominal: Number(ord.pelunasanNominal) || 0,
+        bank: ord.pelunasanBank || 'BCA (PT Afathar Niaga Indonesia)',
+        status: 'Ditolak',
+        image: '',
+        date: ord.pelunasanSubmittedAt || ord.date || '',
+        note: ord.pelunasanNote || ''
+      };
+    } else if (hasPelunasanProof || isPelunasanAcc || isPelunasanMenunggu) {
       map.pelunasan = {
         title: 'Pelunasan',
         nominal: Number(ord.pelunasanNominal) || 0,
@@ -519,13 +590,60 @@ export default function OrderDetailView({
       };
     }
 
+    // Check Ongkir
+    const isOngkirAcc =
+      ord.ongkirStatus === 'ACC' ||
+      ord.ongkirStatus === 'acc' ||
+      ord.ongkirStatus === 'Lunas' ||
+      ord.ongkirStatus === 'lunas' ||
+      ord.ongkirStatus === 'disetujui';
+    const isOngkirRejected = !isOngkirAcc && isRejectedStr(ord.ongkirStatus);
+    const isOngkirMenunggu =
+      !isOngkirAcc &&
+      !isOngkirRejected &&
+      (ord.ongkirStatus === 'Menunggu Verifikasi' ||
+        ord.ongkirStatus === 'menunggu_verifikasi' ||
+        ord.ongkirStatus === 'Menunggu Validasi');
+    if (isOngkirRejected) {
+      map.ongkir = {
+        title: 'Ongkos Kirim',
+        nominal: Number(ord.ongkir) || 0,
+        bank: ord.ongkirBank || 'BCA (PT Afathar Niaga Indonesia)',
+        status: 'Ditolak',
+        image: '',
+        date: ord.ongkirSubmittedAt || ord.date || '',
+        note: ord.ongkirNote || ''
+      };
+    } else if (ord.ongkirProof || isOngkirAcc || isOngkirMenunggu) {
+      map.ongkir = {
+        title: 'Ongkos Kirim',
+        nominal: Number(ord.ongkir) || 0,
+        bank: ord.ongkirBank || 'BCA (PT Afathar Niaga Indonesia)',
+        status: isOngkirAcc ? 'Lunas' : 'Menunggu Validasi',
+        image: ord.ongkirProof || '',
+        date: ord.ongkirSubmittedAt || ord.date || '',
+        note: ord.ongkirNote || ''
+      };
+    }
+
     if (Array.isArray(ord.paymentStages)) {
       ord.paymentStages.forEach((stg, i) => {
         const key = stg.type || `stage_${i + 1}`;
         const isLunas = stg.status === 'Lunas' || stg.status === 'ACC' || stg.status === 'disetujui';
-        const isMenunggu = stg.status === 'Menunggu Verifikasi' || stg.status === 'Menunggu Validasi';
+        const isRej = !isLunas && isRejectedStr(stg.status);
+        const isMenunggu = !isLunas && !isRej && (stg.status === 'Menunggu Verifikasi' || stg.status === 'Menunggu Validasi');
         const proof = stg.proof || stg.payment?.image || '';
-        if (proof || isLunas || isMenunggu) {
+        if (isRej) {
+          map[key] = {
+            title: stageDisplayName(stg, i, ord.paymentStages.length),
+            nominal: Number(stg.amount) || 0,
+            bank: stg.payment?.bank || ord.dpBank || 'BCA (PT Afathar Niaga Indonesia)',
+            status: 'Ditolak',
+            image: '',
+            date: stg.payment?.date || ord.date || '',
+            note: stg.payment?.rejectionReason || stg.payment?.note || ''
+          };
+        } else if (proof || isLunas || isMenunggu) {
           map[key] = {
             title: stageDisplayName(stg, i, ord.paymentStages.length),
             nominal: Number(stg.amount) || 0,
@@ -551,16 +669,18 @@ export default function OrderDetailView({
       const fromOrder = buildPaymentsFromOrder(order);
       return {
         ...prev,
-        ...fromOrder,
-        dp: fromOrder.dp ? { ...(prev.dp || {}), ...fromOrder.dp } : prev.dp,
-        pelunasan: fromOrder.pelunasan ? { ...(prev.pelunasan || {}), ...fromOrder.pelunasan } : prev.pelunasan
+        ...fromOrder
       };
     });
   }, [
     order?.dpStatus,
     order?.dpProof,
+    order?.dp2Status,
+    order?.dp2Proof,
     order?.pelunasanStatus,
     order?.pelunasanProof,
+    order?.ongkirStatus,
+    order?.ongkirProof,
     order?.status,
     order?.orderNo,
     order?.id
@@ -714,8 +834,15 @@ export default function OrderDetailView({
     localPayments?.ongkir?.proof
   );
 
+  const isOngkirRejected =
+    !isOngkirLunas &&
+    (String(order?.ongkirStatus || '').toLowerCase().includes('tolak') ||
+     String(order?.ongkirStatus || '').toLowerCase().includes('reject') ||
+     localPayments?.ongkir?.status === 'Ditolak');
+
   const isOngkirWaiting =
     !isOngkirLunas &&
+    !isOngkirRejected &&
     (order?.ongkirStatus === 'Menunggu Verifikasi' ||
      order?.ongkirStatus === 'menunggu_verifikasi' ||
      localPayments?.ongkir?.status === 'Menunggu Validasi' ||
@@ -835,9 +962,19 @@ export default function OrderDetailView({
   };
 
   const dpPaid = isDpAcc ? (Number(localPayments?.dp?.nominal) || dpNominal) : 0;
+  const isDp2Acc =
+    order?.dp2Status === 'ACC' ||
+    order?.dp2Status === 'acc' ||
+    order?.dp2Status === 'Lunas' ||
+    order?.dp2Status === 'lunas' ||
+    localPayments?.cicilan_1?.status === 'Lunas' ||
+    (Array.isArray(order?.paymentStages) &&
+      order.paymentStages.some((s) => String(s.type || '').startsWith('cicilan') && (s.status === 'ACC' || s.status === 'Lunas' || s.status === 'disetujui')));
+  const dp2NominalVal = Number(order?.dp2Nominal) || Number(order?.paymentStages?.find((s) => String(s.type || '').startsWith('cicilan'))?.amount) || 0;
+  const dp2Paid = isDp2Acc ? dp2NominalVal : 0;
   const pelunasanPaid = isPelunasanAcc ? (Number(localPayments?.pelunasan?.nominal) || pelunasanNominal) : 0;
   const ongkirPaid = isOngkirLunas ? (Number(localPayments?.ongkir?.nominal) || ongkirAmount) : 0;
-  const nominalTerbayar = dpPaid + pelunasanPaid + ongkirPaid;
+  const nominalTerbayar = dpPaid + dp2Paid + pelunasanPaid + ongkirPaid;
   const sisaPembayaran = Math.max(0, (totalItemsPrice + ongkirAmount) - nominalTerbayar);
   const totalTagihanTahap =
     parseInt(proofAmount, 10) ||
@@ -918,13 +1055,14 @@ export default function OrderDetailView({
     const orderNum = order?.orderNo || order?.invoice || orderInvoice || order?.id || 'PO-ORDER';
     const stageFromTitle = (t) => {
       const s = String(t || '').toLowerCase();
-      if (s.includes('dp')) return 'dp';
       if (s.includes('ongkir')) return 'ongkir';
-      if (s.includes('cicilan')) return 'cicilan';
+      if (s.includes('dp 2') || s.includes('dp2') || s.includes('cicilan')) return 'cicilan';
+      if (s.includes('dp')) return 'dp';
       return 'pelunasan';
     };
     const stageKey = proofStage?.type || stageFromTitle(proofTitle);
     const isDp = stageKey === 'dp';
+    const isDp2 = stageKey.startsWith('cicilan') || stageKey === 'dp2';
     const isPelunasan = stageKey === 'pelunasan';
     const isOngkir = stageKey === 'ongkir' || proofStage?.isOngkir;
     const instId = isOngkir
@@ -933,6 +1071,8 @@ export default function OrderDetailView({
         order?.installmentIds?.[stageKey] ??
         (isDp
           ? order?.dpInstallmentId
+          : isDp2
+          ? order?.dp2InstallmentId
           : isPelunasan
           ? order?.pelunasanInstallmentId
           : undefined));
@@ -1026,6 +1166,27 @@ export default function OrderDetailView({
           pelunasanPaymentId: depPaymentId,
           isPelunasanDeposit: true
         });
+      } else if (isDp2) {
+        onUpdateOrder({
+          dp2Status: 'ACC',
+          dp2Bank: 'Deposit',
+          dp2BankAccount: 'Saldo Deposit',
+          dp2Note: 'Lunas via Saldo Deposit',
+          dp2SubmittedAt: todayDate,
+          dp2VerifiedAt: todayDate,
+          dp2PaidAt: todayDate,
+          dp2Date: todayDate,
+          dp2PaymentId: depPaymentId,
+          isDp2Deposit: true,
+          stageProofPatch: {
+            stageKey,
+            status: 'Lunas',
+            bank: 'Deposit',
+            account: 'Saldo Deposit',
+            date: todayDate,
+            isDeposit: true
+          }
+        });
       } else {
         onUpdateOrder({
           stageProofPatch: {
@@ -1062,13 +1223,14 @@ export default function OrderDetailView({
     // termasuk termin menengah (cicilan) pada katalog 3x.
     const stageFromTitle = (t) => {
       const s = String(t || '').toLowerCase();
-      if (s.includes('dp')) return 'dp';
       if (s.includes('ongkir')) return 'ongkir';
-      if (s.includes('cicilan')) return 'cicilan';
+      if (s.includes('dp 2') || s.includes('dp2') || s.includes('cicilan')) return 'cicilan';
+      if (s.includes('dp')) return 'dp';
       return 'pelunasan';
     };
     const stageKey = proofStage?.type || stageFromTitle(proofTitle);
     const isDp = stageKey === 'dp';
+    const isDp2 = stageKey.startsWith('cicilan') || stageKey === 'dp2';
     const isPelunasan = stageKey === 'pelunasan';
     const isOngkir = stageKey === 'ongkir' || proofStage?.isOngkir;
     const instId = isOngkir
@@ -1078,6 +1240,8 @@ export default function OrderDetailView({
         order?.installmentIds?.[`stage-${proofStage?.sequence}`] ??
         (isDp
           ? order?.dpInstallmentId
+          : isDp2
+          ? order?.dp2InstallmentId
           : isPelunasan
           ? order?.pelunasanInstallmentId
           : undefined));
@@ -1184,11 +1348,20 @@ export default function OrderDetailView({
           pelunasanNote: proofNote,
           pelunasanNominal: parseInt(proofAmount || '0', 10)
         });
+      } else if (isDp2) {
+        onUpdateOrder({
+          dp2Proof: finalProofUrl,
+          dp2Status: 'Menunggu Verifikasi',
+          dp2Bank: proofBank,
+          dp2Note: proofNote,
+          dp2Nominal: parseInt(proofAmount || '0', 10),
+          stageProofPatch: { stageKey, image: finalProofUrl, status: 'Menunggu Verifikasi', bank: proofBank }
+        });
       } else {
         // Termin cicilan menengah: patch rincian stage agar UI langsung
         // menandai "Menunggu Verifikasi" tanpa menunggu sinkronisasi server.
         onUpdateOrder({
-          stageProofPatch: { stageKey, image: finalProofUrl, status: 'Menunggu Verifikasi' }
+          stageProofPatch: { stageKey, image: finalProofUrl, status: 'Menunggu Verifikasi', bank: proofBank }
         });
       }
     }
@@ -1438,7 +1611,7 @@ export default function OrderDetailView({
                     className="bg-stone-100 border border-stone-200 text-stone-400 font-bold text-[10px] px-3 py-1.5 rounded-lg shrink-0 flex items-center gap-1 cursor-not-allowed shadow-2xs select-none"
                     title="Pembayaran ongkos kirim terkunci sampai Admin Finance menginput nominal ongkir resmi setelah paket selesai ditimbang di gudang."
                   >
-                    <span>🔒 Upload Bukti TF</span>
+                    <span>Upload Bukti TF</span>
                   </span>
                 ) : isOngkirLunas ? (
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -1461,6 +1634,24 @@ export default function OrderDetailView({
                       <EyeIcon className="w-3 h-3" />
                       <span>Lihat Bukti</span>
                     </button>
+                  </div>
+                ) : isOngkirRejected ? (
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+                        Ditolak Finance
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenProof(`Ongkos Kirim ${summaryTitle}`, ongkirAmount, { type: 'ongkir', isOngkir: true })}
+                        className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] px-3.5 py-1.5 rounded-lg transition shrink-0 cursor-pointer shadow-xs flex items-center gap-1"
+                      >
+                        <span>Upload Ulang Bukti TF</span>
+                      </button>
+                    </div>
+                    {order?.ongkirNote && (
+                      <span className="text-[10px] text-rose-600 font-medium">Alasan: {order.ongkirNote}</span>
+                    )}
                   </div>
                 ) : isOngkirWaiting ? (
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -1505,8 +1696,13 @@ export default function OrderDetailView({
               const stageKey = stg.type || `stage_${sIdx + 1}`;
               const localPay = localPayments[stageKey] || localPayments[stg.type];
               const isLunas = stg.status === 'Lunas' || stg.status === 'ACC' || localPay?.status === 'Lunas';
-              const hasProof = Boolean(stg.proof || stg.payment?.image || localPay?.image);
-              const isWaiting = stg.status === 'Menunggu Verifikasi' || stg.status === 'Menunggu Validasi' || (hasProof && !isLunas);
+              const stgStatusLower = String(stg.status || localPay?.status || '').toLowerCase();
+              const isRejected = !isLunas && (stgStatusLower.includes('tolak') || stgStatusLower.includes('reject'));
+              const hasProof = !isRejected && Boolean(stg.proof || stg.payment?.image || localPay?.image);
+              const isWaiting =
+                !isLunas &&
+                !isRejected &&
+                (stg.status === 'Menunggu Verifikasi' || stg.status === 'Menunggu Validasi' || hasProof);
 
               const stageName = stageDisplayName(stg, sIdx, order.paymentStages.length);
               const stageTitle = `${stageName} ${summaryTitle}`;
@@ -1516,15 +1712,20 @@ export default function OrderDetailView({
 
               const prevStage = sIdx > 0 ? order.paymentStages[sIdx - 1] : null;
               const prevLunas = !prevStage || prevStage.status === 'Lunas' || prevStage.status === 'ACC' || localPayments[prevStage.type]?.status === 'Lunas' || isDpAcc;
+              const rejNote = stg.payment?.rejectionReason || stg.payment?.note || localPay?.note || '';
 
               return (
                 <div key={stg.id || sIdx} className="pt-2 border-t border-stone-100 flex items-start justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <p className="font-bold text-stone-800">{stageTitle}</p>
                       {isLunas ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                           <CheckIcon className="w-3 h-3" /> Lunas / Terverifikasi
+                        </span>
+                      ) : isRejected ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+                          Ditolak Finance (Upload Ulang)
                         </span>
                       ) : isWaiting ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
@@ -1538,9 +1739,21 @@ export default function OrderDetailView({
                     <p className="text-[10px] text-stone-500 mt-0.5">
                       Bayar sebelum {formatDateIndo(stg.date || (isFirst ? dpDue : pelunasanDue))}
                     </p>
+                    {isRejected && rejNote && (
+                      <p className="text-[10px] text-rose-600 font-medium mt-0.5">
+                        Alasan penolakan: {rejNote}
+                      </p>
+                    )}
                   </div>
 
-                  {localPay || hasProof || isLunas ? (
+                  {isRejected ? (
+                    <button
+                      onClick={() => handleOpenProof(stageTitle, nominal, { ...stg, displayName: stageName })}
+                      className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] px-3 py-1.5 rounded-lg transition shrink-0 cursor-pointer"
+                    >
+                      Upload Ulang Bukti
+                    </button>
+                  ) : hasProof || isLunas || (localPay && localPay.status !== 'Ditolak') ? (
                     <button
                       onClick={() => setPreviewProof(localPay || {
                         title: stageTitle,
@@ -1562,7 +1775,7 @@ export default function OrderDetailView({
                       className="bg-stone-100 border border-stone-200 text-stone-500 font-bold text-[10px] px-3 py-1.5 rounded-lg shrink-0 flex items-center gap-1 cursor-not-allowed shadow-2xs"
                       title="Menunggu persetujuan Admin Marketing sebelum pembayaran DP"
                     >
-                      <span>⏳ Menunggu ACC Admin</span>
+                      <span>Menunggu ACC Admin</span>
                     </span>
                   ) : !prevLunas ? (
                     <span
@@ -1592,15 +1805,23 @@ export default function OrderDetailView({
           ) : (
             <>
               {/* DP Termin Card */}
+              {(() => {
+                const isDpRej = !isDpAcc && (String(order?.dpStatus || '').toLowerCase().includes('tolak') || localPayments.dp?.status === 'Ditolak');
+                const dpHasProof = !isDpRej && Boolean(order?.dpProof || localPayments.dp?.image || (localPayments.dp && localPayments.dp.status !== 'Ditolak'));
+                return (
               <div className="pt-2 border-t border-stone-100 flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-bold text-stone-800">Dp {summaryTitle}</p>
                     {localPayments.dp?.status === 'Lunas' || isDpAcc ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                         <CheckIcon className="w-3 h-3" /> Lunas / Terverifikasi
                       </span>
-                    ) : localPayments.dp ? (
+                    ) : isDpRej ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+                        Ditolak Finance (Upload Ulang)
+                      </span>
+                    ) : dpHasProof ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
                         Menunggu ACC Admin
                       </span>
@@ -1610,8 +1831,18 @@ export default function OrderDetailView({
                     Rp {Number(dpNominal || 0).toLocaleString('id-ID')} ({dpPct}%)
                   </p>
                   <p className="text-[10px] text-stone-500 mt-0.5">Bayar sebelum {formatDateIndo(dpDue)}</p>
+                  {isDpRej && order?.dpNote && (
+                    <p className="text-[10px] text-rose-600 font-medium mt-0.5">Alasan penolakan: {order.dpNote}</p>
+                  )}
                 </div>
-                {localPayments.dp || isDpAcc || order?.dpProof ? (
+                {isDpRej ? (
+                  <button
+                    onClick={() => handleOpenProof(`DP ${summaryTitle} (${dpPct}%)`, dpNominal, { type: 'dp', displayName: 'DP' })}
+                    className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] px-3 py-1.5 rounded-lg transition shrink-0 cursor-pointer"
+                  >
+                    Upload Ulang Bukti
+                  </button>
+                ) : isDpAcc || dpHasProof ? (
                   <button
                     onClick={() => setPreviewProof(localPayments.dp || {
                       title: 'DP',
@@ -1633,14 +1864,15 @@ export default function OrderDetailView({
                     className="bg-stone-100 border border-stone-200 text-stone-500 font-bold text-[10px] px-3 py-1.5 rounded-lg shrink-0 flex items-center gap-1 cursor-not-allowed shadow-2xs"
                     title="Menunggu persetujuan Admin Marketing sebelum pembayaran DP"
                   >
-                    <span>⏳ Menunggu ACC Admin</span>
+                    <span>Menunggu ACC Admin</span>
                   </span>
                 ) : (
                   <button
                     onClick={() =>
                       handleOpenProof(
                         `DP ${summaryTitle} (${dpPct}%)`,
-                        dpNominal
+                        dpNominal,
+                        { type: 'dp', displayName: 'DP' }
                       )
                     }
                     className="bg-[#6B1416] hover:bg-[#520C0E] text-white font-bold text-[10px] px-3 py-1.5 rounded-lg transition shrink-0 cursor-pointer"
@@ -1649,11 +1881,17 @@ export default function OrderDetailView({
                   </button>
                 )}
               </div>
+                );
+              })()}
 
               {/* Pelunasan Termin Card */}
+              {(() => {
+                const isPelRej = !isPelunasanAcc && (String(order?.pelunasanStatus || '').toLowerCase().includes('tolak') || localPayments.pelunasan?.status === 'Ditolak');
+                const pelHasProof = !isPelRej && Boolean(order?.pelunasanProof || localPayments.pelunasan?.image || (localPayments.pelunasan && localPayments.pelunasan.status !== 'Ditolak'));
+                return (
               <div className="pt-2 border-t border-stone-100 flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-bold text-stone-800">
                       Pelunasan {summaryTitle}
                     </p>
@@ -1661,7 +1899,11 @@ export default function OrderDetailView({
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                         <CheckIcon className="w-3 h-3" /> Lunas / Terverifikasi
                       </span>
-                    ) : localPayments.pelunasan ? (
+                    ) : isPelRej ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full">
+                        Ditolak Finance (Upload Ulang)
+                      </span>
+                    ) : pelHasProof ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
                         Menunggu ACC Admin
                       </span>
@@ -1671,8 +1913,18 @@ export default function OrderDetailView({
                     Rp {Number(pelunasanNominal || 0).toLocaleString('id-ID')}
                   </p>
                   <p className="text-[10px] text-stone-500 mt-0.5">Bayar sebelum {formatDateIndo(pelunasanDue)}</p>
+                  {isPelRej && order?.pelunasanNote && (
+                    <p className="text-[10px] text-rose-600 font-medium mt-0.5">Alasan penolakan: {order.pelunasanNote}</p>
+                  )}
                 </div>
-                {localPayments.pelunasan || isPelunasanAcc || order?.pelunasanProof ? (
+                {isPelRej ? (
+                  <button
+                    onClick={() => handleOpenProof(`Pelunasan ${summaryTitle}`, pelunasanNominal, { type: 'pelunasan', displayName: 'Pelunasan' })}
+                    className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] px-3 py-1.5 rounded-lg transition shrink-0 cursor-pointer"
+                  >
+                    Upload Ulang Bukti
+                  </button>
+                ) : isPelunasanAcc || pelHasProof ? (
                   <button
                     onClick={() => setPreviewProof(localPayments.pelunasan || {
                       title: 'Pelunasan',
@@ -1694,14 +1946,15 @@ export default function OrderDetailView({
                     className="bg-stone-100 border border-stone-200 text-stone-400 font-bold text-[10px] px-3 py-1.5 rounded-lg shrink-0 cursor-not-allowed shadow-2xs"
                     title="Selesaikan pembayaran DP terlebih dahulu"
                   >
-                    <span>⏳ Menunggu DP</span>
+                    <span>Menunggu DP</span>
                   </span>
                 ) : (
                   <button
                     onClick={() =>
                       handleOpenProof(
                         `Pelunasan ${summaryTitle}`,
-                        pelunasanNominal
+                        pelunasanNominal,
+                        { type: 'pelunasan', displayName: 'Pelunasan' }
                       )
                     }
                     className="bg-[#6B1416] hover:bg-[#520C0E] text-white font-bold text-[10px] px-3 py-1.5 rounded-lg transition shrink-0 cursor-pointer"
@@ -1710,6 +1963,8 @@ export default function OrderDetailView({
                   </button>
                 )}
               </div>
+                );
+              })()}
             </>
           )}
 
@@ -2392,6 +2647,10 @@ export default function OrderDetailView({
         }}
         onSave={handleSaveProduct}
         initialData={editingItem}
+        products={products}
+        brands={brands}
+        currentUser={currentUser}
+        order={order}
       />
 
       {/* MODAL 2: Hapus Konfirmasi (Image 3) */}
@@ -3073,17 +3332,23 @@ export default function OrderDetailView({
                       {/* Form Fields: Nominal, Rekening Bank Tujuan, Catatan */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
-                          <label className="block text-xs font-bold text-stone-800">
-                            Jumlah Transfer (Rp) <span className="text-rose-600">*</span>
+                          <label className="flex items-center justify-between text-xs font-bold text-stone-800">
+                            <span>Jumlah Transfer (Rp) <span className="text-rose-600">*</span></span>
+                            <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                              Terkunci
+                            </span>
                           </label>
                           <input
                             type="number"
                             value={proofAmount}
-                            onChange={(e) => setProofAmount(e.target.value)}
+                            readOnly
                             placeholder="Contoh: 150000"
-                            className="w-full bg-white border border-stone-300 rounded-lg px-3 py-2 text-stone-900 font-semibold text-xs focus:ring-1 focus:ring-[#6B1416] focus:border-[#6B1416] focus:outline-none"
+                            className="w-full bg-stone-100 border border-stone-300 rounded-lg px-3 py-2 text-stone-700 font-bold text-xs cursor-not-allowed focus:outline-none"
                             required
                           />
+                          <p className="text-[10px] text-stone-500">
+                            Nominal dikunci otomatis sesuai persentase termin pembayaran.
+                          </p>
                         </div>
 
                         <div className="space-y-1">
@@ -3218,8 +3483,8 @@ export default function OrderDetailView({
                     }`}
                   >
                     {previewProof.status === 'Lunas'
-                      ? '✓ Disetujui Admin Finance'
-                      : '⏳ Menunggu ACC Admin'}
+                      ? 'Disetujui Admin Finance'
+                      : 'Menunggu ACC Admin'}
                   </span>
                 </div>
               </div>

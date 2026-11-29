@@ -247,6 +247,7 @@ export default function App() {
   // Shared PO model: semua dashboard & tampilan mitra membaca state yang sama
   const poSeed = useMemo(() => createSeedData(), []);
   const [poProducts, setPoProducts] = useState(() => projectProductsToCore(products));
+  const [ordersResetNonce, setOrdersResetNonce] = useState(0);
   const [coreOrders, setCoreOrders] = useState(() =>
     alignCoreOrdersToProducts(
       projectOrdersToCore(initialMitraOrders, { currentUser, seedMitra: poSeed.mitra, products }),
@@ -733,6 +734,21 @@ export default function App() {
     };
   }, [sessionToken]);
 
+  // Akhiri sesi lokal otomatis bila token JWT kedaluwarsa (HTTP 401) saat tab terbuka
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleUnauthorized = () => {
+      tokenStore.clear();
+      setSessionToken(null);
+      setIsLoggedIn(false);
+      setCurrentUser(null);
+      localStorage.setItem('afathar_is_logged_in', 'false');
+      localStorage.removeItem('afathar_current_user');
+    };
+    window.addEventListener('afathar:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('afathar:unauthorized', handleUnauthorized);
+  }, []);
+
   // Sinkronisasi katalog, brand, kategori, kurir, dan rekening dari backend Laravel
   useEffect(() => {
     let cancelled = false;
@@ -1098,13 +1114,28 @@ export default function App() {
 
         if (meRes?.data) {
           const fresh = meRes.data;
-          setCurrentUser((prev) => ({
-            ...(prev || {}),
-            id: fresh.id ?? prev?.id ?? null,
-            mitraId: fresh.mitra_id ?? prev?.mitraId ?? null,
-            level: fresh.level || prev?.level || '',
-            deposit_balance: fresh.deposit_balance ?? prev?.deposit_balance ?? 0
-          }));
+          setCurrentUser((prev) => {
+            const nextId = fresh.id ?? prev?.id ?? null;
+            const nextMitraId = fresh.mitra_id ?? prev?.mitraId ?? null;
+            const nextLevel = fresh.level || prev?.level || '';
+            const nextBalance = fresh.deposit_balance ?? prev?.deposit_balance ?? 0;
+            if (
+              prev &&
+              prev.id === nextId &&
+              prev.mitraId === nextMitraId &&
+              prev.level === nextLevel &&
+              prev.deposit_balance === nextBalance
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              id: nextId,
+              mitraId: nextMitraId,
+              level: nextLevel,
+              deposit_balance: nextBalance
+            };
+          });
         }
       } catch (err) {
         console.warn('Gagal sinkron data mitra dari server:', err);
@@ -1635,7 +1666,11 @@ export default function App() {
         });
     }
 
-    // Navigate to Mitra Dashboard Pesanan Saya
+    // Navigate to Mitra Dashboard Pesanan Saya & bersihkan detail pesanan lama
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('afathar_mitra_selected_order_no');
+    }
+    setOrdersResetNonce((n) => n + 1);
     setMitraActiveTab('pesanan_saya');
     setCurrentPage('mitra_dashboard');
   };
@@ -1652,6 +1687,36 @@ export default function App() {
           (o.orderNo && String(orderKey).includes(o.orderNo));
         if (!matches) return o;
         let updated = { ...o, ...patch };
+        if (patch.stageProofPatch) {
+          const sp = patch.stageProofPatch;
+          const isCicilan = String(sp.stageKey || '').toLowerCase().startsWith('cicilan') || String(sp.stageKey || '').toLowerCase() === 'dp2';
+          const normalizedStageStatus = sp.status === 'Lunas' ? 'ACC' : sp.status;
+          if (isCicilan) {
+            updated.dp2Status = normalizedStageStatus;
+            if (sp.image) updated.dp2Proof = sp.image;
+            if (sp.bank) updated.dp2Bank = sp.bank;
+            if (sp.isDeposit) updated.isDp2Deposit = true;
+          }
+          const metaStages = Array.isArray(o._projectMeta?.paymentStagesDetailed)
+            ? o._projectMeta.paymentStagesDetailed.map((stg) =>
+                (stg.type === sp.stageKey || `stage_${stg.sequence}` === sp.stageKey)
+                  ? {
+                      ...stg,
+                      status: sp.status,
+                      proof: sp.image ?? stg.proof,
+                      payment: {
+                        ...(stg.payment || {}),
+                        status: sp.status,
+                        image: sp.image ?? stg.payment?.image ?? '',
+                        bank: sp.bank ?? stg.payment?.bank ?? '',
+                        date: sp.date ?? stg.payment?.date ?? ''
+                      }
+                    }
+                  : stg
+              )
+            : o._projectMeta?.paymentStagesDetailed;
+          updated._projectMeta = { ...(updated._projectMeta || {}), paymentStagesDetailed: metaStages };
+        }
         if (patch.items) {
           const items = patch.items;
           const qty = items.reduce((s, it) => s + (Number(it.qty) || 1), 0);
@@ -1663,9 +1728,9 @@ export default function App() {
             ...updated,
             qty,
             subtotal,
-            pelunasanNominal: Math.max(0, subtotal - (Number(o.dpNominal) || 0)),
+            pelunasanNominal: Math.max(0, subtotal - (Number(o.dpNominal) || 0) - (Number(o.dp2Nominal) || 0)),
             total: subtotal + (Number(o.ongkir) || 0),
-            _projectMeta: { ...(o._projectMeta || {}), items }
+            _projectMeta: { ...(updated._projectMeta || o._projectMeta || {}), items }
           };
         }
         if (patch.ekspedisi) updated.ekspedisi = patch.ekspedisi;
@@ -1694,6 +1759,7 @@ export default function App() {
         payload.items = patch.items.map((it) => ({
           product_variant_id: it.variantId || it.product_variant_id || null,
           product_id: it.productId || it.product_id || null,
+          model: it.variation || it.model || null,
           variation: it.variation || it.model || null,
           size: it.size || null,
           color: it.color || null,
@@ -1807,7 +1873,15 @@ export default function App() {
           email: updatedInfo.email,
           phone: updatedInfo.phone,
           city: updatedInfo.city,
-          avatar: updatedInfo.avatar
+          avatar: updatedInfo.avatar,
+          ...(updatedInfo.gender !== undefined ? { gender: updatedInfo.gender } : {}),
+          ...(updatedInfo.birth_date !== undefined || updatedInfo.birthDate !== undefined
+            ? { birth_date: updatedInfo.birth_date ?? updatedInfo.birthDate }
+            : {}),
+          ...(updatedInfo.account_type !== undefined || updatedInfo.accountType !== undefined
+            ? { account_type: updatedInfo.account_type ?? updatedInfo.accountType }
+            : {}),
+          ...(updatedInfo.language !== undefined ? { language: updatedInfo.language } : {})
         };
         const res = await api.updateProfile(payload);
         if (res?.data || res?.user) {
@@ -1845,6 +1919,12 @@ export default function App() {
     } else if (currentUser?.roleId === 'owner') {
       setCurrentPage('owner_dashboard');
     } else {
+      if (tab === 'pesanan_saya') {
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('afathar_mitra_selected_order_no');
+        }
+        setOrdersResetNonce((n) => n + 1);
+      }
       setMitraActiveTab(tab);
       setCurrentPage('mitra_dashboard');
     }
@@ -2241,7 +2321,17 @@ export default function App() {
         {currentPage === 'mitra_dashboard' && (
           <MitraDashboard
             activeTab={mitraActiveTab}
-            onSelectTab={(tab) => setMitraActiveTab(tab)}
+            onSelectTab={(tab) => {
+              if (tab === 'pesanan_saya') {
+                if (typeof window !== 'undefined') {
+                  localStorage.removeItem('afathar_mitra_selected_order_no');
+                }
+                setOrdersResetNonce((n) => n + 1);
+              }
+              setMitraActiveTab(tab);
+            }}
+            ordersResetNonce={ordersResetNonce}
+            brands={brands}
             currentUser={synchronizedUser}
             onUpdateUser={handleUpdateUser}
             onUpdateAvatar={handleUpdateAvatar}

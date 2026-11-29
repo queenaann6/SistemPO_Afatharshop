@@ -2,6 +2,32 @@ import React, { useState, useRef } from 'react';
 import { CameraIcon, CheckIcon } from '../../Icons';
 import { api, mediaUrl } from '../../../services/api';
 
+const MONTH_NAMES_ID = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+const parseBirthParts = (rawDate) => {
+  const str = String(rawDate || '').trim();
+  const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return { day: '', month: '', year: '' };
+  const year = String(Number(match[1]));
+  const monthIdx = Number(match[2]) - 1;
+  const day = String(Number(match[3]));
+  return {
+    day,
+    month: MONTH_NAMES_ID[monthIdx] || '',
+    year
+  };
+};
+
+const buildBirthIso = (day, month, year) => {
+  if (!day || !month || !year) return '';
+  const mIdx = MONTH_NAMES_ID.indexOf(month);
+  if (mIdx < 0) return '';
+  return `${String(year).padStart(4, '0')}-${String(mIdx + 1).padStart(2, '0')}-${String(Number(day)).padStart(2, '0')}`;
+};
+
 export default function MitraProfileTab({
   currentUser,
   onUpdateUser,
@@ -26,14 +52,26 @@ export default function MitraProfileTab({
         currentUser.id_mitra ||
         (currentUser.id ? `MTR-${String(currentUser.id).padStart(3, '0')}` : 'MTR-001');
       setMitraId(computedId);
+      if (currentUser.gender) setGender(currentUser.gender);
+      if (currentUser.accountType || currentUser.account_type) {
+        setAccountType(currentUser.accountType || currentUser.account_type);
+      }
+      if (currentUser.language) setLanguage(currentUser.language);
+      const rawBirth = currentUser.birth_date || currentUser.birthDate;
+      if (rawBirth) {
+        const parsed = parseBirthParts(rawBirth);
+        if (parsed.day) setBirthDay(parsed.day);
+        if (parsed.month) setBirthMonth(parsed.month);
+        if (parsed.year) setBirthYear(parsed.year);
+      }
     }
   }, [currentUser]);
-  const [gender, setGender] = useState('Perempuan');
-  const [birthDay, setBirthDay] = useState('');
-  const [birthMonth, setBirthMonth] = useState('');
-  const [birthYear, setBirthYear] = useState('');
-  const [accountType, setAccountType] = useState('Perorangan');
-  const [language, setLanguage] = useState('Bahasa Indonesia');
+  const [gender, setGender] = useState(() => currentUser?.gender || 'Perempuan');
+  const [birthDay, setBirthDay] = useState(() => parseBirthParts(currentUser?.birth_date || currentUser?.birthDate).day);
+  const [birthMonth, setBirthMonth] = useState(() => parseBirthParts(currentUser?.birth_date || currentUser?.birthDate).month);
+  const [birthYear, setBirthYear] = useState(() => parseBirthParts(currentUser?.birth_date || currentUser?.birthDate).year);
+  const [accountType, setAccountType] = useState(() => currentUser?.accountType || currentUser?.account_type || 'Perorangan');
+  const [language, setLanguage] = useState(() => currentUser?.language || 'Bahasa Indonesia');
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -88,36 +126,39 @@ export default function MitraProfileTab({
     e.preventDefault();
     setErrorMessage('');
     setIsSaving(true);
+    const birthDateIso = buildBirthIso(birthDay, birthMonth, birthYear);
+
+    const profileUpdates = {
+      name,
+      nama: name,
+      email,
+      phone,
+      gender,
+      birthDate: birthDateIso || null,
+      birth_date: birthDateIso || null,
+      accountType,
+      account_type: accountType,
+      language
+    };
 
     try {
-      await api.updateProfile({
-        nama: name,
-        email: email,
-        phone: phone
-      });
-
-      onUpdateUser && onUpdateUser({
-        name,
-        email,
-        phone,
-        gender,
-        accountType,
-        language
-      });
-
+      if (onUpdateUser) {
+        await onUpdateUser(profileUpdates);
+      } else {
+        await api.updateProfile({
+          nama: name,
+          email,
+          phone,
+          gender,
+          birth_date: birthDateIso || null,
+          account_type: accountType,
+          language
+        });
+      }
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 3000);
     } catch (err) {
       setErrorMessage(err?.message || 'Gagal menyimpan profil ke server.');
-      // Masih panggil onUpdateUser agar data lokal tetap sinkron
-      onUpdateUser && onUpdateUser({
-        name,
-        email,
-        phone,
-        gender,
-        accountType,
-        language
-      });
     } finally {
       setIsSaving(false);
     }

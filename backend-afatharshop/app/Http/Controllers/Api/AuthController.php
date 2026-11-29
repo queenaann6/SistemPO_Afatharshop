@@ -126,25 +126,40 @@ class AuthController extends Controller
             'phone'           => $phone,
             'city'            => $city,
             'deposit_balance' => 0,      // Saldo awal selalu 0
-            'is_active'       => true,
+            'is_active'       => false,
         ]);
 
         ActivityLog::create([
             'user_id'     => $user->id,
             'action'      => 'auth.register',
             'module'      => 'Pengguna',
-            'description' => "Pendaftaran mitra baru {$user->nama} ({$user->email})",
+            'description' => "Pendaftaran mitra baru {$user->nama} ({$user->email}) menunggu ACC admin",
             'ip_address'  => $request->ip(),
         ]);
 
-        $token = auth('api')->login($user);
+        $adminIds = User::query()
+            ->whereIn(DB::raw('LOWER(level)'), ['owner', 'marketing', 'finance'])
+            ->where('is_active', true)
+            ->pluck('id');
+
+        foreach ($adminIds as $adminId) {
+            Notification::create([
+                'user_id'    => $adminId,
+                'title'      => 'Pendaftaran Mitra Baru Menunggu ACC',
+                'message'    => "{$user->nama} ({$user->level}) mendaftar dengan email {$user->email}. Silakan tinjau dan aktifkan akun di menu Mitra.",
+                'type'       => 'user_registration',
+                'is_read'    => false,
+                'created_at' => now(),
+            ]);
+        }
 
         return response()->json([
-            'success' => true,
-            'message' => 'Pendaftaran berhasil.',
-            'token'   => $token,
-            'user'    => $this->userPayload($user),
-        ], 200);
+            'success'           => true,
+            'requires_approval' => true,
+            'message'           => 'Pendaftaran berhasil dikirim! Akun Anda sedang menunggu ACC Admin sebelum dapat digunakan untuk login.',
+            'data'              => $this->userPayload($user),
+            'user'              => $this->userPayload($user),
+        ], 201);
     }
 
     public function me()
@@ -176,12 +191,16 @@ class AuthController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'name'     => 'nullable|string|max:100',
-            'nama'     => 'nullable|string|max:100',
-            'email'    => 'nullable|email|max:100|unique:users,email,' . $user->id,
-            'phone'    => 'nullable|string|max:20',
-            'avatar'   => 'nullable|string',
-            'city'     => 'nullable|string|max:100',
+            'name'         => 'nullable|string|max:100',
+            'nama'         => 'nullable|string|max:100',
+            'email'        => 'nullable|email|max:100|unique:users,email,' . $user->id,
+            'phone'        => 'nullable|string|max:20',
+            'avatar'       => 'nullable|string',
+            'city'         => 'nullable|string|max:100',
+            'gender'       => 'nullable|string|max:30',
+            'birth_date'   => 'nullable|date_format:Y-m-d',
+            'account_type' => 'nullable|string|max:30',
+            'language'     => 'nullable|string|max:20',
         ]);
 
         if ($validator->fails()) {
@@ -211,6 +230,22 @@ class AuthController extends Controller
 
         if ($request->has('city')) {
             $user->city = $request->city;
+        }
+
+        if ($request->has('gender')) {
+            $user->gender = $request->input('gender') ?: null;
+        }
+
+        if ($request->has('birth_date')) {
+            $user->birth_date = $request->input('birth_date') ?: null;
+        }
+
+        if ($request->has('account_type')) {
+            $user->account_type = $request->input('account_type') ?: null;
+        }
+
+        if ($request->has('language')) {
+            $user->language = $request->input('language') ?: null;
         }
 
         $user->save();
@@ -461,6 +496,10 @@ class AuthController extends Controller
             'avatar'          => $user->avatar,
             'deposit_balance' => (float) $user->deposit_balance,
             'city'            => $user->city,
+            'gender'          => $user->gender,
+            'birth_date'      => $user->birth_date ? $user->birth_date->format('Y-m-d') : null,
+            'account_type'    => $user->account_type,
+            'language'        => $user->language,
             'is_active'       => (bool) $user->is_active,
         ];
     }

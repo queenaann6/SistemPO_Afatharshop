@@ -128,6 +128,10 @@ async function performRequest(
       firstValidationError ||
       `Permintaan gagal (${response.status}).`;
 
+    if (response.status === 401 && auth && token && !path.includes('/login') && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('afathar:unauthorized'));
+    }
+
     throw new ApiError(message, response.status, data);
   }
 

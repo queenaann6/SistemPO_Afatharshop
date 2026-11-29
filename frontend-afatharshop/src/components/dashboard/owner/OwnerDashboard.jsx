@@ -798,6 +798,16 @@ export default function OwnerDashboard({
 
   const notifications = useMemo(
     () => [
+      ...mitra
+        .filter((m) => !m.active)
+        .slice(0, 5)
+        .map((m) => ({
+          id: `mitra-acc-${m.id}`,
+          title: `Mitra baru menunggu ACC: ${m.name}`,
+          sub: `${m.level || 'Mitra'} · ${m.email || ''}`,
+          tone: 'amber',
+          onClick: () => setActiveMenu('mitra')
+        })),
       ...approvals.slice(0, 5).map((r) => ({
         id: `ap-${r.id}`,
         title: `${r.code} menunggu approval Anda`,
@@ -818,7 +828,7 @@ export default function OwnerDashboard({
         }
       }))
     ],
-    [approvals, readyTransfer]
+    [approvals, readyTransfer, mitra]
   );
 
   const menus = useMemo(
