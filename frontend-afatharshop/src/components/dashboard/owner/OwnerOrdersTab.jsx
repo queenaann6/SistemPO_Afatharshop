@@ -8,7 +8,9 @@ import {
   Pagination,
   SearchBox,
   Select,
-  StageTabs
+  StageTabs,
+  isPaid,
+  num
 } from '../poCore';
 
 export default function OwnerOrdersTab({
@@ -65,7 +67,19 @@ export default function OwnerOrdersTab({
                 size="xs"
                 variant="ghost"
                 icon="chat"
-                onClick={() => openWA(o, orderOutstanding(o) > 0 ? 'pelunasan' : 'ringkasan')}
+                onClick={() => {
+                  const hasDp2 = Boolean(o.hasDp2) || num(o.dp2Nominal) > 0;
+                  const waKind = orderOutstanding(o) <= 0
+                    ? 'ringkasan'
+                    : !isPaid(o.dpStatus)
+                    ? 'dp'
+                    : (hasDp2 && !isPaid(o.dp2Status)) || !isPaid(o.pelunasanStatus)
+                    ? 'pelunasan'
+                    : num(o.ongkir) > 0 && !isPaid(o.ongkirStatus)
+                    ? 'ongkir_tagihan'
+                    : 'ringkasan';
+                  openWA(o, waKind);
+                }}
               >
                 WA
               </Button>

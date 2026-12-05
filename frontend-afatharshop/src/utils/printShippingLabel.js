@@ -13,8 +13,13 @@ const resolveMainAddressParts = (order = {}) => {
   const rawAddr = order.address;
   const obj = typeof rawAddr === 'object' && rawAddr !== null ? rawAddr : null;
 
-  const recipient = ao?.recipient || obj?.recipient || order.mitraName || '-';
-  const phone = ao?.phone || obj?.phone || order.phone || order._projectMeta?.mitraPhone || '-';
+  const hasMainAddr = Boolean(
+    ao?.address ||
+    (obj && (obj.street || obj.city || obj.recipient)) ||
+    (typeof rawAddr === 'string' && rawAddr.trim())
+  );
+  const recipient = hasMainAddr ? (ao?.recipient || obj?.recipient || order.mitraName || '-') : '-';
+  const phone = hasMainAddr ? (ao?.phone || obj?.phone || order.phone || order._projectMeta?.mitraPhone || '-') : '-';
   const fullAddress =
     ao?.address ||
     (obj
@@ -36,7 +41,7 @@ const resolveMainAddressParts = (order = {}) => {
   return {
     recipient,
     phone,
-    address: fullAddress || '-'
+    address: fullAddress || 'Belum ada alamat pengiriman'
   };
 };
 
@@ -70,11 +75,24 @@ export function extractOrderShippingLabels(order) {
     (item.splits || []).forEach((sp) => {
       const key = String(sp.address?.id ?? sp.address?.recipient ?? sp.id);
       if (!splitMap.has(key)) {
-        splitMap.set(key, { address: sp.address || {}, courier: sp.courier || null, rows: [] });
+        splitMap.set(key, {
+          key,
+          address: sp.address || {},
+          courier: sp.courier || null,
+          resi: sp.resi || '',
+          ongkir: num(sp.ongkir ?? sp.shipping_cost),
+          weight: num(sp.weight ?? sp.weight_kg),
+          shippingNote: sp.shipping_note || sp.shippingNote || '',
+          rows: []
+        });
       }
       const group = splitMap.get(key);
       group.rows.push({ item, split: sp });
       if (sp.courier) group.courier = sp.courier;
+      if (sp.resi) group.resi = sp.resi;
+      if (num(sp.ongkir ?? sp.shipping_cost) > 0) group.ongkir = num(sp.ongkir ?? sp.shipping_cost);
+      if (num(sp.weight ?? sp.weight_kg) > 0) group.weight = num(sp.weight ?? sp.weight_kg);
+      if (sp.shipping_note || sp.shippingNote) group.shippingNote = sp.shipping_note || sp.shippingNote;
     });
   });
   const splitGroups = [...splitMap.values()];
@@ -146,7 +164,13 @@ export function extractOrderShippingLabels(order) {
 
   splitGroups.forEach((group, idx) => {
     const dropship = group.rows.find(
-      (r) => r.split?.senderName || r.split?.senderPhone || r.split?.senderNotes
+      (r) =>
+        r.split?.senderName ||
+        r.split?.sender_name ||
+        r.split?.senderPhone ||
+        r.split?.sender_phone ||
+        r.split?.senderNotes ||
+        r.split?.sender_notes
     );
     labels.push({
       key: `${order.invoice || 'INV'}-split-${idx}`,
@@ -157,18 +181,26 @@ export function extractOrderShippingLabels(order) {
       invoice: order.invoice || '-',
       date: order.date || '',
       courier: group.courier?.name || order.ekspedisi || '-',
-      trackingNumber: order.resi || '',
+      trackingNumber: group.resi || order.resi || '',
+      ongkir: group.ongkir || 0,
+      weight: group.weight || 0,
       recipientName: group.address?.recipient || group.address?.name || mainAddr.recipient,
       recipientPhone: group.address?.phone || mainAddr.phone,
       recipientAddress: formatSplitAddress(group.address),
-      senderName: dropship?.split?.senderName || order.senderName || order.mitraName || 'Afatharshop',
+      senderName:
+        dropship?.split?.senderName ||
+        dropship?.split?.sender_name ||
+        order.senderName ||
+        order.mitraName ||
+        'Afatharshop',
       senderPhone:
         dropship?.split?.senderPhone ||
+        dropship?.split?.sender_phone ||
         order.senderPhone ||
         order.phone ||
         order._projectMeta?.mitraPhone ||
         '-',
-      senderNotes: dropship?.split?.senderNotes || order.senderNotes || '',
+      senderNotes: dropship?.split?.senderNotes || dropship?.split?.sender_notes || order.senderNotes || '',
       items: group.rows.map(({ item, split }) => ({
         title: item.title || order.produk || 'Produk PO',
         variant: item.variant || '',

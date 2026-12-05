@@ -80,11 +80,11 @@ export default function OwnerRevenueRecapTab({
             {rekapGroups.map((g) => (
               <tr key={g.key} className="hover:bg-gray-50/70">
                 <td className={`${TD} font-semibold text-gray-900`}>{g.key}</td>
-                <td className={`${TD} text-right`}>{g.invoices}</td>
-                <td className={`${TD} text-right`}>{g.qty} pcs</td>
-                <td className={`${TD} text-right font-bold text-gray-900`}>{rp(g.nilai)}</td>
-                <td className={`${TD} text-right text-emerald-700`}>{rp(g.paid)}</td>
-                <td className={`${TD} text-right text-rose-600`}>{rp(g.outstanding)}</td>
+                <td className={`${TD} text-right tabular-nums`}>{g.invoices}</td>
+                <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{g.qty} pcs</td>
+                <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(g.nilai)}</td>
+                <td className={`${TD} text-right text-emerald-700 whitespace-nowrap tabular-nums`}>{rp(g.paid)}</td>
+                <td className={`${TD} text-right text-rose-600 whitespace-nowrap tabular-nums`}>{rp(g.outstanding)}</td>
                 <td className={TD}>
                   <div className="flex items-center gap-2">
                     <span className="flex-1 max-w-[120px] h-1.5 bg-gray-100 rounded-full overflow-hidden">

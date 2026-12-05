@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { XIcon } from '../../Icons';
 import { feeNominalFor, isBrandMatch } from '../poCore';
+import { formatRupiah } from '../../../utils/formatRupiah';
+import { dbId } from '../../../services/adapters';
 
 const normalizeVariantsList = (product) => {
   if (!product || !Array.isArray(product.variants)) return [];
@@ -42,6 +44,11 @@ export default function AddProductModal({
   const [selectedSize, setSelectedSize] = useState(initialData?.size || '');
   const [selectedColor, setSelectedColor] = useState(initialData?.color || '');
   const [qty, setQty] = useState(initialData?.qty || 1);
+  const [qtyInput, setQtyInput] = useState(String(Number(initialData?.qty) || 1));
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+
+  const eq = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
   const selectedProduct = useMemo(() => {
     if (!selectedProductId) return resolveInitialProduct();
@@ -65,7 +72,7 @@ export default function AddProductModal({
 
   const sizes = useMemo(() => {
     const filtered = selectedModel
-      ? variants.filter((v) => !v.model || String(v.model).trim() === selectedModel)
+      ? variants.filter((v) => !v.model || eq(v.model, selectedModel))
       : variants;
     const list = [...new Set(filtered.map((v) => String(v.size || '').trim()).filter(Boolean))];
     if (list.length > 0) return list;
@@ -76,8 +83,8 @@ export default function AddProductModal({
 
   const colors = useMemo(() => {
     const filtered = variants.filter((v) => {
-      const mOk = !selectedModel || !v.model || String(v.model).trim() === selectedModel;
-      const sOk = !selectedSize || !v.size || String(v.size).trim() === selectedSize;
+      const mOk = !selectedModel || !v.model || eq(v.model, selectedModel);
+      const sOk = !selectedSize || !v.size || eq(v.size, selectedSize);
       return mOk && sOk;
     });
     const list = [...new Set(filtered.map((v) => String(v.color || '').trim()).filter(Boolean))];
@@ -96,44 +103,66 @@ export default function AddProductModal({
     if (initProd) {
       setSelectedProductId(String(initProd.backendId || initProd.id));
     }
-    setQty(Number(initialData?.qty) || 1);
+    const initQty = Math.max(1, Number(initialData?.qty) || 1);
+    setQty(initQty);
+    setQtyInput(String(initQty));
     setSelectedModel(initialData?.variation || initialData?.model || '');
     setSelectedSize(initialData?.size || '');
     setSelectedColor(initialData?.color || '');
+    setSaveError('');
+    setIsSaving(false);
   }, [isOpen, initialData]);
 
   useEffect(() => {
-    if (models.length > 0 && (!selectedModel || !models.includes(selectedModel))) {
-      setSelectedModel(models[0]);
+    if (!isOpen) return;
+    if (models.length > 0) {
+      const matched = models.find((m) => eq(m, selectedModel));
+      if (!selectedModel || !matched) {
+        setSelectedModel(models[0]);
+      } else if (matched !== selectedModel) {
+        setSelectedModel(matched);
+      }
     }
-  }, [models, selectedModel]);
+  }, [isOpen, models, selectedModel]);
 
   useEffect(() => {
-    if (sizes.length > 0 && (!selectedSize || !sizes.includes(selectedSize))) {
-      setSelectedSize(sizes[0]);
+    if (!isOpen) return;
+    if (sizes.length > 0) {
+      const matched = sizes.find((s) => eq(s, selectedSize));
+      if (!selectedSize || !matched) {
+        setSelectedSize(sizes[0]);
+      } else if (matched !== selectedSize) {
+        setSelectedSize(matched);
+      }
     }
-  }, [sizes, selectedSize]);
+  }, [isOpen, sizes, selectedSize]);
 
   useEffect(() => {
-    if (colors.length > 0 && (!selectedColor || !colors.includes(selectedColor))) {
-      setSelectedColor(colors[0]);
+    if (!isOpen) return;
+    if (colors.length > 0) {
+      const matched = colors.find((c) => eq(c, selectedColor));
+      if (!selectedColor || !matched) {
+        setSelectedColor(colors[0]);
+      } else if (matched !== selectedColor) {
+        setSelectedColor(matched);
+      }
     }
-  }, [colors, selectedColor]);
+  }, [isOpen, colors, selectedColor]);
 
   const activeVariant = useMemo(() => {
     return (
       variants.find(
         (v) =>
-          (!selectedModel || String(v.model || '').trim() === selectedModel) &&
-          (!selectedSize || String(v.size || '').trim() === selectedSize) &&
-          (!selectedColor || String(v.color || '').trim() === selectedColor)
+          (!selectedModel || eq(v.model, selectedModel)) &&
+          (!selectedSize || eq(v.size, selectedSize)) &&
+          (!selectedColor || eq(v.color, selectedColor))
       ) ||
       variants.find(
         (v) =>
-          (!selectedModel || String(v.model || '').trim() === selectedModel) &&
-          (!selectedColor || String(v.color || '').trim() === selectedColor)
+          (!selectedModel || eq(v.model, selectedModel)) &&
+          (!selectedColor || eq(v.color, selectedColor))
       ) ||
-      variants.find((v) => !selectedModel || String(v.model || '').trim() === selectedModel) ||
+      variants.find((v) => !selectedModel || eq(v.model, selectedModel)) ||
       variants[0] ||
       null
     );
@@ -151,6 +180,7 @@ export default function AddProductModal({
     const sellingPrice =
       Number(activeVariant?.sellingPrice ?? activeVariant?.basePrice ?? activeVariant?.price) ||
       Number(selectedProduct.sellingPrice ?? selectedProduct.basePrice ?? selectedProduct.price) ||
+      Number(initialData?.basePrice || initialData?.price) ||
       0;
     const isSale = Boolean(selectedProduct.isSale || selectedProduct.is_sale);
     const salePct = Number(selectedProduct.discountPercent ?? selectedProduct.discount_percent) || 0;
@@ -159,9 +189,22 @@ export default function AddProductModal({
       : sellingPrice;
     const brandObj = (brands || []).find((b) => isBrandMatch(b, { brand: selectedProduct.brand, brandId: selectedProduct.brand_id, name: selectedProduct.brand })) || null;
     const mitraLevel = currentUser?.level || '';
-    const explicitUserPrice = activeVariant?.userPrice != null ? Number(activeVariant.userPrice) : (selectedProduct.userPrice != null && !activeVariant ? Number(selectedProduct.userPrice) : null);
+    const explicitUserPrice = activeVariant?.userPrice != null
+      ? Number(activeVariant.userPrice)
+      : (selectedProduct.userPrice != null && !activeVariant ? Number(selectedProduct.userPrice) : null);
     const computedFee = brandObj ? feeNominalFor(brandObj, mitraLevel, basePrice) : 0;
-    const unitPrice = explicitUserPrice != null && explicitUserPrice > 0 ? explicitUserPrice : Math.max(0, basePrice - computedFee);
+    const sameInitialProduct = Boolean(
+      initialData &&
+      dbId(selectedProduct) &&
+      dbId(initialData.productId) &&
+      Number(dbId(selectedProduct)) === Number(dbId(initialData.productId))
+    );
+    const fallbackNetPrice = sameInitialProduct && Number(initialData?.price) > 0
+      ? Number(initialData.price)
+      : Math.max(0, basePrice - computedFee);
+    const unitPrice = explicitUserPrice != null && explicitUserPrice > 0
+      ? explicitUserPrice
+      : (computedFee > 0 ? Math.max(0, basePrice - computedFee) : fallbackNetPrice);
     const feePerUnit = Math.max(0, basePrice - unitPrice);
     const addonPerUnit = Number(activeVariant?.addon) || 0;
     return { unitPrice, basePrice, feePerUnit, addonPerUnit };
@@ -169,39 +212,57 @@ export default function AddProductModal({
 
   if (!isOpen) return null;
 
-  const lineSubtotal = (priceInfo.unitPrice + priceInfo.addonPerUnit) * qty;
+  const safeQty = Math.max(1, Number(qty) || 1);
+  const lineSubtotal = (priceInfo.unitPrice + priceInfo.addonPerUnit) * safeQty;
   const maxAvailable = activeVariant
     ? Math.max(0, (Number(activeVariant.quota ?? activeVariant.stock) || 0) - (Number(activeVariant.used) || 0))
     : null;
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (isSaving) return;
+    if (!onSave) {
+      onClose?.();
+      return;
+    }
+    setSaveError('');
     const pTitle = selectedProduct?.title || selectedProduct?.name || initialData?.title || order?.title || 'Produk PO';
     const vModel = activeVariant?.model || selectedModel || 'Standard';
     const vSize = activeVariant?.size || selectedSize || 'ALL';
     const vColor = activeVariant?.color || selectedColor || 'Standard';
-    onSave({
-      id: initialData?.id || Date.now(),
-      productId: selectedProduct?.backendId || selectedProduct?.id || initialData?.productId || null,
-      variantId: activeVariant?.id || initialData?.variantId || null,
-      title: pTitle,
-      brand: selectedProduct?.brand || initialData?.brand || order?.brand || '',
-      series: selectedProduct?.series || pTitle,
-      variant: `${vModel} ${vSize} : ${vColor}`,
-      variation: vModel,
-      model: vModel,
-      size: vSize,
-      color: vColor,
-      qty,
-      price: priceInfo.unitPrice,
-      basePrice: priceInfo.basePrice,
-      feeNominal: priceInfo.feePerUnit,
-      discountNominal: priceInfo.feePerUnit * qty,
-      addon: priceInfo.addonPerUnit,
-      subtotal: lineSubtotal,
-      dueDate: order?.pelunasanDueDate || selectedProduct?.closeDate || initialData?.dueDate || '-',
-      image: selectedProduct?.image || initialData?.image || order?.image || 'https://images.unsplash.com/photo-1584917865442-de89df76afd3?auto=format&fit=crop&w=400&q=80'
-    });
-    onClose();
+    const finalQty = Math.max(1, parseInt(qtyInput || safeQty, 10) || safeQty || 1);
+    const finalSubtotal = (priceInfo.unitPrice + priceInfo.addonPerUnit) * finalQty;
+    try {
+      setIsSaving(true);
+      await onSave({
+        id: initialData?.id || Date.now(),
+        productId: dbId(selectedProduct) || dbId(initialData?.productId) || dbId(order?.produkId) || null,
+        variantId: dbId(activeVariant?.id) || dbId(initialData?.variantId) || null,
+        addressId: initialData?.addressId ?? null,
+        splits: Array.isArray(initialData?.splits) ? initialData.splits : [],
+        title: pTitle,
+        brand: selectedProduct?.brand || initialData?.brand || order?.brand || '',
+        series: selectedProduct?.series || pTitle,
+        variant: `${vModel} ${vSize} : ${vColor}`,
+        variation: vModel,
+        model: vModel,
+        size: vSize,
+        color: vColor,
+        qty: finalQty,
+        price: priceInfo.unitPrice,
+        basePrice: priceInfo.basePrice,
+        feeNominal: priceInfo.feePerUnit,
+        discountNominal: priceInfo.feePerUnit * finalQty,
+        addon: priceInfo.addonPerUnit,
+        subtotal: finalSubtotal,
+        dueDate: order?.pelunasanDueDate || selectedProduct?.closeDate || initialData?.dueDate || '-',
+        image: selectedProduct?.image || initialData?.image || order?.image || 'https://images.unsplash.com/photo-1584917865442-de89df76afd3?auto=format&fit=crop&w=400&q=80'
+      });
+      onClose?.();
+    } catch (err) {
+      setSaveError(err?.message || 'Gagal menyimpan perubahan produk. Silakan coba lagi.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -261,11 +322,11 @@ export default function AddProductModal({
               <h4 className="font-bold text-stone-900 text-sm leading-tight uppercase">
                 {selectedProduct?.title || selectedProduct?.name || initialData?.title || order?.title || 'Produk PO'}
               </h4>
-              <p className="font-bold text-base text-[#6B1416]">
-                Rp {Number(priceInfo.unitPrice || 0).toLocaleString('id-ID')}
+              <p className="font-bold text-base text-[#6B1416] whitespace-nowrap tabular-nums">
+                {formatRupiah(priceInfo.unitPrice)}
                 {priceInfo.addonPerUnit > 0 && (
-                  <span className="text-[11px] font-normal text-amber-700 ml-1">
-                    (+Rp {Number(priceInfo.addonPerUnit).toLocaleString('id-ID')} add-on)
+                  <span className="text-[11px] font-normal text-amber-700 ml-1 whitespace-nowrap">
+                    (+{formatRupiah(priceInfo.addonPerUnit)} add-on)
                   </span>
                 )}
               </p>
@@ -351,34 +412,70 @@ export default function AddProductModal({
               <div className="inline-flex items-center border border-stone-300 rounded-xl overflow-hidden bg-white">
                 <button
                   type="button"
-                  onClick={() => setQty((prev) => Math.max(1, prev - 1))}
+                  onClick={() => {
+                    const next = Math.max(1, safeQty - 1);
+                    setQty(next);
+                    setQtyInput(String(next));
+                  }}
                   className="w-8 h-8 flex items-center justify-center text-stone-600 hover:bg-stone-100 font-bold cursor-pointer"
                 >
                   -
                 </button>
-                <span className="w-10 text-center font-bold text-stone-800 text-xs">{qty}</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={qtyInput}
+                  onChange={(e) => {
+                    const digits = String(e.target.value ?? '').replace(/\D/g, '');
+                    if (digits === '') {
+                      setQtyInput('');
+                      return;
+                    }
+                    const stripped = digits.replace(/^0+(?=\d)/, '');
+                    const parsed = Math.max(1, parseInt(stripped, 10) || 1);
+                    setQty(parsed);
+                    setQtyInput(String(parsed));
+                  }}
+                  onBlur={() => {
+                    const safe = Math.max(1, parseInt(qtyInput, 10) || safeQty || 1);
+                    setQty(safe);
+                    setQtyInput(String(safe));
+                  }}
+                  className="w-12 text-center font-bold text-stone-800 text-xs py-1.5 focus:outline-none"
+                />
                 <button
                   type="button"
-                  onClick={() => setQty((prev) => prev + 1)}
+                  onClick={() => {
+                    const next = safeQty + 1;
+                    setQty(next);
+                    setQtyInput(String(next));
+                  }}
                   className="w-8 h-8 flex items-center justify-center text-stone-600 hover:bg-stone-100 font-bold cursor-pointer"
                 >
                   +
                 </button>
               </div>
               <span className="text-stone-400 text-xs">
-                Subtotal: <strong className="text-stone-800">Rp {Number(lineSubtotal || 0).toLocaleString('id-ID')}</strong>
+                Subtotal: <strong className="text-stone-800 whitespace-nowrap tabular-nums">{formatRupiah(lineSubtotal)}</strong>
               </span>
             </div>
           </div>
+
+          {saveError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+              {saveError}
+            </div>
+          )}
 
           <div className="pt-2">
             <button
               type="button"
               onClick={handleSave}
-              disabled={!selectedProduct && !variants.length && !initialData}
+              disabled={isSaving || (!selectedProduct && !variants.length && !initialData)}
               className="w-full bg-[#B68D40] hover:bg-[#9E7730] disabled:opacity-50 text-white font-bold py-3 rounded-2xl shadow-sm transition cursor-pointer text-xs"
             >
-              Simpan Perubahan
+              {isSaving ? 'Menyimpan...' : 'Simpan Perubahan'}
             </button>
           </div>
         </div>

@@ -82,11 +82,11 @@ export default function FinancePoRecapTab({
             {rekapGroups.map((g) => (
               <tr key={g.key} className="hover:bg-gray-50/70">
                 <td className={`${TD} font-bold text-gray-900`}>{g.key}</td>
-                <td className={`${TD} text-right`}>{g.invoices}</td>
-                <td className={`${TD} text-right`}>{g.qty} pcs</td>
-                <td className={`${TD} text-right font-semibold`}>{rp(g.nilai)}</td>
-                <td className={`${TD} text-right text-emerald-700`}>{rp(g.paid)}</td>
-                <td className={`${TD} text-right font-semibold text-rose-600`}>{rp(g.outstanding)}</td>
+                <td className={`${TD} text-right tabular-nums`}>{g.invoices}</td>
+                <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{g.qty} pcs</td>
+                <td className={`${TD} text-right font-semibold tabular-nums whitespace-nowrap`}>{rp(g.nilai)}</td>
+                <td className={`${TD} text-right text-emerald-700 tabular-nums whitespace-nowrap`}>{rp(g.paid)}</td>
+                <td className={`${TD} text-right font-semibold text-rose-600 tabular-nums whitespace-nowrap`}>{rp(g.outstanding)}</td>
                 <td className={TD}>
                   <div className="flex items-center gap-2">
                     <span className="w-24 h-1.5 bg-gray-100 rounded-full overflow-hidden">

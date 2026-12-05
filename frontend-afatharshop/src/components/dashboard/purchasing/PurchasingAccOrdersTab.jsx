@@ -84,7 +84,7 @@ export default function PurchasingAccOrdersTab({
               <th className={`${TH} text-right hidden xl:table-cell`}>Qty</th>
               <th className={`${TH} text-right`}>Nilai</th>
               <th className={`${TH} hidden xl:table-cell`}>Catatan</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -107,7 +107,7 @@ export default function PurchasingAccOrdersTab({
                   <button
                     type="button"
                     onClick={() => setDetailInvoice(o.invoice)}
-                    className="font-bold text-sky-700 hover:underline whitespace-nowrap cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline whitespace-nowrap cursor-pointer text-left"
                   >
                     {o.invoice}
                   </button>
@@ -131,8 +131,8 @@ export default function PurchasingAccOrdersTab({
                     </span>
                   )}
                 </td>
-                <td className={`${TD} text-right font-semibold hidden xl:table-cell`}>{o.qty}</td>
-                <td className={`${TD} text-right whitespace-nowrap`}>
+                <td className={`${TD} text-right font-semibold tabular-nums hidden xl:table-cell`}>{o.qty}</td>
+                <td className={`${TD} text-right whitespace-nowrap tabular-nums`}>
                   <p className="font-bold text-gray-900">{rp(o.subtotal)}</p>
                   <p className="text-[10px] text-gray-400">DP {rp(o.dpNominal)}</p>
                 </td>
@@ -145,8 +145,8 @@ export default function PurchasingAccOrdersTab({
                     <p className="text-[10px] text-gray-400">{o.notes || '—'}</p>
                   )}
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5">
                     <Button size="xs" variant="outline" onClick={() => setDetailInvoice(o.invoice)}>
                       Detail
                     </Button>

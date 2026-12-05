@@ -42,7 +42,7 @@ export default function PurchasingCouriersTab({
               <th className={TH}>Kode</th>
               <th className={TH}>Catatan</th>
               <th className={`${TH} text-center`}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -54,8 +54,8 @@ export default function PurchasingCouriersTab({
                 <td className={`${TD} text-center`}>
                   <Badge tone={c.active ? 'teal' : 'gray'}>{c.active ? 'Aktif' : 'Nonaktif'}</Badge>
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="inline-flex items-center gap-1">
+                <td className={`${TD} text-center`}>
+                  <div className="inline-flex items-center justify-center gap-1">
                     <Button size="xs" variant="outline" onClick={() => toggleCourier(c)}>
                       {c.active ? 'Nonaktifkan' : 'Aktifkan'}
                     </Button>

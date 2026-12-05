@@ -102,7 +102,7 @@ export default function PurchasingBatchesTab({
               <th className={TH}>Estimasi Kirim</th>
               <th className={`${TH} text-center`}>Produk Terhubung</th>
               <th className={`${TH} text-center`}>Status Batch</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -155,8 +155,8 @@ export default function PurchasingBatchesTab({
                       {isOpen ? 'OPEN' : 'CLOSED'}
                     </Badge>
                   </td>
-                  <td className={`${TD} text-right`}>
-                    <div className="inline-flex items-center gap-1.5">
+                  <td className={`${TD} text-center`}>
+                    <div className="inline-flex items-center justify-center gap-1.5">
                       <Button
                         size="xs"
                         variant={isOpen ? 'outline' : 'soft'}

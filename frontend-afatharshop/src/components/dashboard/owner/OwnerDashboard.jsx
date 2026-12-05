@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import api, { mediaUrl } from '../../../services/api';
-import { dbId, normalizeLevel } from '../../../services/adapters';
+import { dbId, mapOrderToProjectOrder, normalizeLevel } from '../../../services/adapters';
+import { projectOrderToCore } from '../projectBridge';
 import AccountSettingsPanel from '../AccountSettingsPanel';
 import ExportReportPanel from '../ExportReportPanel';
 import OwnerOverviewTab from './OwnerOverviewTab';
@@ -106,10 +107,14 @@ export default function OwnerDashboard({
   onChangeOrders,
   onChangeMitra,
   onChangeTeam,
+  onChangeDeposits,
   onChangePaymentRequests,
   onChangeLedger,
   onChangeSettings,
-  onPrintInvoice
+  onPrintInvoice,
+  serverNotifications = [],
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead
 }) {
   const me = currentUser || DEFAULT_USER;
   const seed = useMemo(() => createSeedData(), []);
@@ -119,10 +124,10 @@ export default function OwnerDashboard({
 
   /* ------------------------------------------------------------------ state */
   const [activeMenu, setActiveMenu] = useState('dashboard');
-  const [orders] = useDataState(ordersProp, seed.orders, onChangeOrders);
+  const [orders, commitOrders] = useDataState(ordersProp, seed.orders, onChangeOrders);
   const [mitra, commitMitra] = useDataState(mitraProp, seed.mitra, onChangeMitra);
   const [team, commitTeam] = useDataState(teamProp, seed.team, onChangeTeam);
-  const [deposits] = useDataState(depositsProp, seed.deposits);
+  const [deposits, commitDeposits] = useDataState(depositsProp, seed.deposits, onChangeDeposits);
   const [paymentRequests, commitPaymentRequests] = useDataState(
     paymentRequestsProp,
     seed.paymentRequests,
@@ -198,7 +203,7 @@ export default function OwnerDashboard({
 
   /* ---------------------------------------------------------------- derived */
   const validOrders = useMemo(
-    () => orders.filter((o) => o.marketingStatus !== MKT.TOLAK),
+    () => orders.filter((o) => !o.deletedAt && o.marketingStatus !== MKT.TOLAK),
     [orders]
   );
   const omzet = useMemo(() => sumBy(validOrders, (o) => o.subtotal), [validOrders]);
@@ -270,10 +275,10 @@ export default function OwnerDashboard({
   const agingRows = useMemo(() => {
     const today = todayISO();
     return validOrders
-      .filter((o) => orderOutstanding(o) > 0 && orderStage(o) !== 'baru')
+      .filter((o) => orderOutstanding(o) > 0)
       .map((o) => {
         const due = addDays(o.date, settings.pelunasanDueDays || 7);
-        const late = diffDays(today, due);
+        const late = orderStage(o) === 'baru' ? 0 : diffDays(today, due);
         return { ...o, due, late: late > 0 ? late : 0, outstanding: orderOutstanding(o) };
       })
       .filter((o) => {
@@ -394,8 +399,11 @@ export default function OwnerDashboard({
     const dueDays = settings.pelunasanDueDays || 7;
     const today = todayISO();
 
+    const totalJualOf = (o) => num(o.gross) || num(o.subtotal) + num(o.feeMitraNominal);
+    const jualMitraOf = (o) => num(o.subtotal);
+    const setorPusatOf = (o) => totalJualOf(o) - num(o.brandDiscountNominal);
     const companyFeeOf = (o) =>
-      num(o.feeCompanyNominal) || Math.max(0, num(o.brandDiscountNominal) - num(o.feeMitraNominal));
+      num(o.feeCompanyNominal) || (jualMitraOf(o) - setorPusatOf(o));
     const brandDiscPctOf = (name) => {
       const brand = (brands || []).find(
         (b) => isBrandMatch(b.name, name)
@@ -403,7 +411,9 @@ export default function OwnerDashboard({
       return num(brand?.discountValue ?? brand?.discountDBAll);
     };
 
-    const totalOmzet = sumBy(validOrders, (o) => num(o.subtotal) || num(o.total));
+    const totalJual = sumBy(validOrders, totalJualOf);
+    const totalSetorPusat = sumBy(validOrders, setorPusatOf);
+    const totalJualMitra = sumBy(validOrders, jualMitraOf);
     const totalQty = sumBy(validOrders, (o) => num(o.qty));
     const totalPaid = sumBy(validOrders, (o) => orderPaid(o));
     const totalOutstanding = sumBy(validOrders, (o) => orderOutstanding(o));
@@ -417,7 +427,7 @@ export default function OwnerDashboard({
         brandDiscPctOf(key),
         list.length,
         sumBy(list, (o) => num(o.qty)),
-        sumBy(list, (o) => num(o.subtotal)),
+        sumBy(list, totalJualOf),
         sumBy(list, (o) => num(o.brandDiscountNominal)),
         sumBy(list, (o) => num(o.feeMitraNominal)),
         sumBy(list, companyFeeOf)
@@ -426,7 +436,7 @@ export default function OwnerDashboard({
 
     const levelRecap = LEVELS.map((levelName) => {
       const list = validOrders.filter((o) => (o.level || o.mitraLevel) === levelName);
-      const omzet = sumBy(list, (o) => num(o.subtotal));
+      const omzet = sumBy(list, totalJualOf);
       const company = sumBy(list, companyFeeOf);
       return [
         levelName,
@@ -452,7 +462,7 @@ export default function OwnerDashboard({
           info?.phone || list[0]?.mitraPhone || '',
           list.length,
           sumBy(list, (o) => num(o.qty)),
-          sumBy(list, (o) => num(o.subtotal)),
+          sumBy(list, totalJualOf),
           sumBy(list, (o) => orderPaid(o)),
           sumBy(list, (o) => orderOutstanding(o)),
           sumBy(list, (o) => num(o.feeMitraNominal)),
@@ -464,12 +474,14 @@ export default function OwnerDashboard({
     const summaryRows = [
       ['Total Invoice', validOrders.length],
       ['Total Qty', totalQty],
-      ['Omzet (Rp)', totalOmzet],
+      ['Omzet / Total Harga Jual (Rp)', totalJual],
+      ['Harga Setor Pusat (Rp)', totalSetorPusat],
+      ['Harga Jual ke Mitra (Rp)', totalJualMitra],
       ['Total Dibayar (Rp)', totalPaid],
       ['Piutang (Rp)', totalOutstanding],
-      ['Diskon Pabrik (Rp)', totalBrandDisc],
-      ['Fee Mitra (Rp)', totalFeeMitra],
-      ['Fee Perusahaan (Rp)', totalFeeCompany],
+      ['Diskon Pusat / Pabrik (Rp)', totalBrandDisc],
+      ['Diskon Mitra / Fee Mitra (Rp)', totalFeeMitra],
+      ['Fee Kami (Rp)', totalFeeCompany],
       ['Jumlah Mitra', new Set(validOrders.map((o) => o.mitraName)).size],
       ['Jumlah Brand', new Set(validOrders.map((o) => o.brand)).size]
     ];
@@ -479,7 +491,7 @@ export default function OwnerDashboard({
         id: 'ringkasan',
         label: 'Ringkasan',
         sheetName: 'Ringkasan',
-        desc: 'Angka utama seluruh pesanan: omzet, pembayaran, piutang, dan fee perusahaan.',
+        desc: 'Angka utama seluruh pesanan: omzet (total harga jual), harga setor pusat, harga jual ke mitra, pembayaran, piutang, dan fee kami.',
         headers: ['Metrik', 'Nilai'],
         numericCols: [1],
         sum: false,
@@ -489,10 +501,10 @@ export default function OwnerDashboard({
         id: 'pesanan',
         label: 'Daftar Pesanan',
         sheetName: 'Pesanan',
-        desc: 'Seluruh pesanan PO: nilai, diskon pabrik, fee mitra & perusahaan, DP, pelunasan, ongkir, sisa tagihan, tahap, dan resi.',
+        desc: 'Seluruh pesanan PO: nilai, diskon pabrik, fee mitra & fee kami, DP, pelunasan, ongkir, sisa tagihan, tahap, dan resi.',
         headers: [
           'Invoice', 'Tanggal', 'Mitra', 'Level', 'Brand', 'Produk', 'Varian', 'Qty',
-          'Nilai (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)',
+          'Nilai (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)',
           'DP (Rp)', 'Status DP', 'Pelunasan (Rp)', 'Status Pelunasan',
           'Ongkir (Rp)', 'Status Ongkir', 'Sisa (Rp)', 'Tahap', 'Resi'
         ],
@@ -525,10 +537,10 @@ export default function OwnerDashboard({
         id: 'rekap_brand',
         label: 'Rekap per Brand',
         sheetName: 'Rekap Brand',
-        desc: 'Omzet, diskon pabrik, fee mitra, dan fee perusahaan per brand.',
+        desc: 'Omzet (total harga jual), diskon pabrik, fee mitra, dan fee kami per brand.',
         headers: [
           'Brand', 'Diskon Pabrik (%)', 'Invoice', 'Qty', 'Omzet (Rp)',
-          'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)'
+          'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)'
         ],
         numericCols: [1, 2, 3, 4, 5, 6, 7],
         currencyCols: [4, 5, 6, 7],
@@ -540,10 +552,10 @@ export default function OwnerDashboard({
         id: 'rekap_fee_level',
         label: 'Rekap Fee per Level',
         sheetName: 'Rekap Fee Level',
-        desc: 'Keuntungan perusahaan per level mitra: diskon pabrik dikurangi fee mitra.',
+        desc: 'Keuntungan perusahaan per level mitra: harga jual ke mitra dikurangi harga setor pusat.',
         headers: [
           'Level', 'Invoice', 'Qty', 'Omzet (Rp)', 'Diskon Pabrik (Rp)',
-          'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)', 'Margin Fee (%)'
+          'Fee Mitra (Rp)', 'Fee Kami (Rp)', 'Margin Fee (%)'
         ],
         numericCols: [1, 2, 3, 4, 5, 6, 7],
         currencyCols: [3, 4, 5, 6],
@@ -569,7 +581,7 @@ export default function OwnerDashboard({
         desc: 'Data mitra beserta omzet, pembayaran, piutang, dan kontribusi fee.',
         headers: [
           'Mitra', 'Level', 'Kota', 'Telepon', 'Invoice', 'Qty', 'Omzet (Rp)',
-          'Dibayar (Rp)', 'Piutang (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)'
+          'Dibayar (Rp)', 'Piutang (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)'
         ],
         numericCols: [4, 5, 6, 7, 8, 9, 10],
         currencyCols: [6, 7, 8, 9, 10],
@@ -798,6 +810,29 @@ export default function OwnerDashboard({
 
   const notifications = useMemo(
     () => [
+      ...(Array.isArray(serverNotifications) ? serverNotifications : []).slice(0, 12).map((sn) => {
+        const orderMatch = String(sn.sub || sn.title || '').match(/(?:PO|INV)-[A-Z0-9-]+/i);
+        const matchedOrder = orderMatch
+          ? orders.find((o) => String(o.invoice || '').toUpperCase() === orderMatch[0].toUpperCase())
+          : null;
+        return {
+          id: `srv-${sn.id}`,
+          title: sn.title,
+          sub: sn.sub,
+          tone: sn.tone || 'blue',
+          unread: !sn.read,
+          onRead: () => onMarkNotificationRead?.(sn),
+          onClick: () => {
+            onMarkNotificationRead?.(sn);
+            if (matchedOrder) {
+              setDetailInvoice(matchedOrder.invoice);
+              setActiveMenu('pesanan');
+            } else {
+              setActiveMenu('pesanan');
+            }
+          }
+        };
+      }),
       ...mitra
         .filter((m) => !m.active)
         .slice(0, 5)
@@ -828,7 +863,7 @@ export default function OwnerDashboard({
         }
       }))
     ],
-    [approvals, readyTransfer, mitra]
+    [serverNotifications, orders, approvals, readyTransfer, mitra]
   );
 
   const menus = useMemo(
@@ -895,10 +930,10 @@ export default function OwnerDashboard({
 
   /* --------------------------------------------------------------- handlers */
   const serverFail = (err, action) =>
-    toast(`${action} gagal: ${err?.message || 'Terjadi kesalahan pada server.'}`, 'error');
+    toast(`${action} gagal: ${err?.message || 'Terjadi gangguan koneksi.'}`, 'error');
 
   const notOnServer = (label) =>
-    toast(`${label} belum tersimpan di database. Muat ulang data lalu coba lagi.`, 'error');
+    toast(`${label} belum tersimpan. Muat ulang data lalu coba lagi.`, 'error');
 
   const decidePR = async (req, decision, note) => {
     const targetId = dbId(req);
@@ -992,7 +1027,7 @@ export default function OwnerDashboard({
     } catch (err) {
       return serverFail(err, 'Mengunggah bukti transfer');
     }
-    if (!proofPath) return toast('Bukti transfer tidak tersimpan di server.', 'error');
+    if (!proofPath) return toast('Bukti transfer gagal diunggah.', 'error');
 
     try {
       await api.management.updatePaymentRequest(targetId, {
@@ -1036,14 +1071,18 @@ export default function OwnerDashboard({
       onConfirm: async () => {
         const targetId = dbId(u);
         if (!targetId) return notOnServer(`Akun ${u.name}`);
+        let updatedRes;
         try {
-          await api.management.updateUser(targetId, { is_active: !u.active });
+          updatedRes = await api.management.updateUser(targetId, { is_active: !u.active });
         } catch (err) {
+          setConfirmModal(null);
           return serverFail(err, `Mengubah status akun ${u.name}`);
         }
-        commitTeam((prev) => prev.map((x) => (x.id === u.id ? { ...x, active: !x.active } : x)));
+        const syncedActive =
+          updatedRes?.data?.is_active !== undefined ? Boolean(updatedRes.data.is_active) : !u.active;
+        commitTeam((prev) => prev.map((x) => (x.id === u.id ? { ...x, active: syncedActive } : x)));
         setConfirmModal(null);
-        toast(`${u.name} ${u.active ? 'dinonaktifkan' : 'diaktifkan'}.`);
+        toast(`${u.name} ${syncedActive ? 'diaktifkan' : 'dinonaktifkan'}.`);
       }
     });
   };
@@ -1079,13 +1118,16 @@ export default function OwnerDashboard({
   const toggleMitra = async (m) => {
     const targetId = dbId(m);
     if (!targetId) return notOnServer(`Mitra ${m.name}`);
+    let updatedRes;
     try {
-      await api.management.updateUser(targetId, { is_active: !m.active });
+      updatedRes = await api.management.updateUser(targetId, { is_active: !m.active });
     } catch (err) {
       return serverFail(err, `Mengubah status mitra ${m.name}`);
     }
-    commitMitra((prev) => prev.map((x) => (x.id === m.id ? { ...x, active: !x.active } : x)));
-    toast(`${m.name} ${m.active ? 'dinonaktifkan' : 'di-ACC dan diaktifkan'}.`);
+    const syncedActive =
+      updatedRes?.data?.is_active !== undefined ? Boolean(updatedRes.data.is_active) : !m.active;
+    commitMitra((prev) => prev.map((x) => (x.id === m.id ? { ...x, active: syncedActive } : x)));
+    toast(`${m.name} ${syncedActive ? 'di-ACC dan diaktifkan' : 'dinonaktifkan'}.`);
   };
 
   const deleteMitra = (m) => {
@@ -1137,28 +1179,120 @@ export default function OwnerDashboard({
   };
 
   const deleteLedgerRow = (l) => {
+    const isDeposit = l.type === 'Deposit';
+    const isPaymentRequest = l.type === 'Pengajuan Owner';
+
+    const executeDelete = async (reason = '') => {
+      const targetId = l.backendId || dbId(l);
+      const isPersistedId = targetId && !String(targetId).startsWith('k-') && !String(targetId).startsWith('leg-');
+      let res = null;
+
+      if (isPersistedId) {
+        try {
+          if (isDeposit) {
+            res = await api.management.deleteDeposit(targetId);
+          } else if (isPaymentRequest) {
+            res = await api.management.deletePaymentRequest(targetId);
+          } else {
+            res = await api.management.deletePayment(targetId, reason ? { reason } : undefined);
+          }
+        } catch (err) {
+          setConfirmModal(null);
+          setReasonModal(null);
+          return serverFail(err, `Menghapus mutasi ${l.ref || l.type}`);
+        }
+      }
+
+      const payload = res?.data || {};
+      const revertedPaymentIds = new Set((payload.reverted_payment_ids || []).map((x) => Number(x)));
+
+      if (isDeposit) {
+        commitDeposits((prev) =>
+          prev.filter(
+            (d) =>
+              Number(d.backendId || dbId(d)) !== Number(targetId) &&
+              `l-${d.id}` !== l.id
+          )
+        );
+      } else if (isPaymentRequest) {
+        commitPaymentRequests((prev) =>
+          prev.filter((r) => Number(r.backendId || dbId(r)) !== Number(targetId))
+        );
+      }
+
+      if (payload.user_id && payload.deposit_balance !== undefined && payload.deposit_balance !== null) {
+        const nextBalance = num(payload.deposit_balance);
+        commitMitra((prev) =>
+          prev.map((m) =>
+            Number(m.backendId || dbId(m)) === Number(payload.user_id)
+              ? { ...m, deposit: nextBalance }
+              : m
+          )
+        );
+      }
+
+      if (Array.isArray(payload.reverted_orders) && payload.reverted_orders.length > 0) {
+        const mappedReverted = payload.reverted_orders.map((srv) =>
+          projectOrderToCore(
+            mapOrderToProjectOrder(srv, currentUser || {}),
+            { currentUser, seedMitra: mitra }
+          )
+        );
+        commitOrders((prev) =>
+          prev.map((o) => {
+            const matched = mappedReverted.find(
+              (ro) =>
+                (ro.backendId && o.backendId && Number(ro.backendId) === Number(o.backendId)) ||
+                ro.invoice === o.invoice ||
+                ro.orderNo === o.invoice
+            );
+            return matched ? { ...o, ...matched } : o;
+          })
+        );
+      }
+
+      commitLedger((prev) =>
+        prev.filter((x) => {
+          if (x.id === l.id) return false;
+          if (isDeposit && x.type !== 'Deposit' && revertedPaymentIds.size > 0) {
+            const payId = Number(x.backendId || dbId(x));
+            if (revertedPaymentIds.has(payId)) return false;
+          }
+          return true;
+        })
+      );
+
+      setConfirmModal(null);
+      setReasonModal(null);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+        window.dispatchEvent(new CustomEvent('afathar:refresh-mitra'));
+      }
+      toast(`Mutasi buku kas ${l.ref || l.type || ''} berhasil dihapus dan status tagihan dikembalikan.`, 'warning');
+    };
+
+    if (!isDeposit && !isPaymentRequest) {
+      setReasonModal({
+        title: 'Hapus Mutasi Buku Kas',
+        subtitle: `${l.ref || l.type} · ${l.mitraName || ''} · ${rp(l.nominal)}`,
+        label: 'Alasan penghapusan / penolakan pembayaran',
+        placeholder: 'Contoh: Mutasi transfer tidak ditemukan di rekening / nominal tidak sesuai',
+        defaultValue: 'Mutasi kas dihapus oleh Owner. Silakan upload ulang bukti transfer.',
+        confirmLabel: 'Hapus & Kembalikan Tagihan',
+        danger: true,
+        onSubmit: (reason) => executeDelete(reason)
+      });
+      return;
+    }
+
     setConfirmModal({
-      title: 'Hapus Mutasi Buku Kas',
-      message: `Hapus catatan mutasi kas "${l.ref || l.type}" sebesar ${rp(l.nominal)}? Catatan ini akan dihapus dari buku kas.`,
+      title: isDeposit ? 'Hapus Mutasi Deposit' : 'Hapus Mutasi Buku Kas',
+      message: isDeposit
+        ? `Hapus catatan deposit "${l.mitraName || l.ref || l.type}" sebesar ${rp(l.nominal)}? Saldo deposit akan dikurangi dan tagihan yang memakai deposit ini akan dikembalikan menjadi tagihan aktif.`
+        : `Hapus catatan mutasi kas "${l.ref || l.type}" sebesar ${rp(l.nominal)}? Catatan ini akan dihapus dari buku kas dan tagihan terkait akan disesuaikan.`,
       confirmLabel: 'Hapus Transaksi',
       danger: true,
-      onConfirm: async () => {
-        const targetId = l.backendId || dbId(l);
-        if (targetId && !String(targetId).startsWith('k-') && !String(targetId).startsWith('leg-')) {
-          try {
-            if (l.type === 'Deposit' || l.direction === 'in') {
-              await api.management.deleteDeposit(targetId).catch(() => {});
-            } else {
-              await api.management.deletePayment(targetId).catch(() => {});
-            }
-          } catch (err) {
-            console.warn('Backend sync delete ledger:', err);
-          }
-        }
-        commitLedger((prev) => prev.filter((x) => x.id !== l.id));
-        setConfirmModal(null);
-        toast(`Mutasi buku kas ${l.ref || ''} berhasil dihapus.`, 'warning');
-      }
+      onConfirm: () => executeDelete()
     });
   };
 
@@ -1266,7 +1400,7 @@ export default function OwnerDashboard({
       password: tempPassword,
       note: `Peran: ${roleLabel(f.role)}. Password hanya ditampilkan sekali.`
     });
-    toast(`Akun ${f.name} tersimpan di database.`);
+    toast(`Akun ${f.name} berhasil disimpan.`);
   };
 
   const saveSettingsForm = async (e) => {
@@ -1278,11 +1412,11 @@ export default function OwnerDashboard({
       return serverFail(err, 'Menyimpan konfigurasi bisnis');
     }
     commitSettings((prev) => ({ ...prev, ...(saved?.data || {}), ...settingsForm }));
-    toast('Konfigurasi bisnis tersimpan di database.');
+    toast('Konfigurasi bisnis berhasil disimpan.');
   };
 
   const openWA = (o, kind) => {
-    window.open(waLink(o.phone, buildWA(kind, o, { ...settings, banks: bankAccounts })), '_blank');
+    window.open(waLink(o.phone, buildWA(kind, o, { ...settings, senderName: me?.name || settings?.senderName, banks: bankAccounts })), '_blank');
   };
 
   const exportRekap = () => {
@@ -1328,6 +1462,7 @@ export default function OwnerDashboard({
         onLogout={onLogout}
         onNavigateStore={onNavigateStore}
         notifications={notifications}
+        onMarkAllNotifRead={onMarkAllNotificationsRead}
         darkSidebar
       >
         {/* ============================= DASHBOARD ============================= */}
@@ -1598,7 +1733,7 @@ export default function OwnerDashboard({
                 <dl className="text-[11px] space-y-1.5">
                   <div className="flex justify-between gap-3">
                     <dt className="text-gray-400">Nominal</dt>
-                    <dd className="font-bold text-gray-900">{rp(prDetail.amount)}</dd>
+                    <dd className="font-bold text-gray-900 whitespace-nowrap tabular-nums">{rp(prDetail.amount)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-gray-400">Diajukan</dt>
@@ -1727,7 +1862,7 @@ export default function OwnerDashboard({
               <p className="text-[10px] text-amber-800 mt-0.5">
                 {transferModal.req.bank} · {transferModal.req.accountNo} a.n {transferModal.req.holder}
               </p>
-              <p className="text-sm font-bold text-amber-900 mt-1.5">{rp(transferModal.req.amount)}</p>
+              <p className="text-sm font-bold text-amber-900 mt-1.5 whitespace-nowrap tabular-nums">{rp(transferModal.req.amount)}</p>
             </div>
 
             <Field label="Bukti transfer" required hint="Unggah tangkapan layar / foto bukti transfer (maks 2 MB)">
@@ -1958,24 +2093,30 @@ export default function OwnerDashboard({
       )}
 
       {/* =========================== ORDER DRAWER ========================== */}
-      {detailInvoice && (
-        <OrderDrawer
-          order={detailInvoice}
-          onClose={() => setDetailInvoice(null)}
-          onProof={(src) => setProofView({ src, title: `Bukti pembayaran ${detailInvoice.invoice}` })}
-          printInvoice={onPrintInvoice}
-          actions={
-            <>
-              <Button variant="outline" icon="chat" onClick={() => openWA(detailInvoice, 'ringkasan')}>
-                WhatsApp Mitra
-              </Button>
-              <Button variant="gold" onClick={() => setDetailInvoice(null)}>
-                Tutup
-              </Button>
-            </>
-          }
-        />
-      )}
+      {detailInvoice && (() => {
+        const detailOrder =
+          orders.find((o) => o.invoice === (detailInvoice?.invoice || detailInvoice)) ||
+          (typeof detailInvoice === 'object' ? detailInvoice : null);
+        if (!detailOrder) return null;
+        return (
+          <OrderDrawer
+            order={detailOrder}
+            onClose={() => setDetailInvoice(null)}
+            onProof={(src, title) => setProofView({ src, title: title || `Bukti pembayaran ${detailOrder.invoice}` })}
+            printInvoice={onPrintInvoice}
+            actions={
+              <>
+                <Button variant="outline" icon="chat" onClick={() => openWA(detailOrder, 'ringkasan')}>
+                  WhatsApp Mitra
+                </Button>
+                <Button variant="gold" onClick={() => setDetailInvoice(null)}>
+                  Tutup
+                </Button>
+              </>
+            }
+          />
+        );
+      })()}
 
       {proofView && (
         <ProofModal src={proofView.src} title={proofView.title} onClose={() => setProofView(null)} />

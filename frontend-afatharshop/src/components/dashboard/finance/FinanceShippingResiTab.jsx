@@ -15,6 +15,7 @@ import {
   copyText,
   fmtDate,
   rp,
+  splitAddressGroups,
   sumBy
 } from '../poCore';
 import {
@@ -86,8 +87,8 @@ export default function FinanceShippingResiTab({
               <th className={TH}>Alamat</th>
               <th className={TH}>Ekspedisi / Ongkir</th>
               <th className={TH}>Resi</th>
-              <th className={TH}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -97,7 +98,7 @@ export default function FinanceShippingResiTab({
                   <button
                     type="button"
                     onClick={() => setDetailInvoice(o.invoice)}
-                    className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                   >
                     {o.invoice}
                   </button>
@@ -108,28 +109,58 @@ export default function FinanceShippingResiTab({
                   <p className="text-[10px] text-gray-400">{o.phone}</p>
                 </td>
                 <td className={`${TD} max-w-[240px] text-[11px] text-gray-600`}>
-                  <p>{addressText(o) || '—'}</p>
-                  {extractOrderShippingLabels(o).length > 1 && (
-                    <Badge tone="blue" className="mt-1">
-                      {extractOrderShippingLabels(o).length} alamat split
-                    </Badge>
-                  )}
+                  {(() => {
+                    const groups = splitAddressGroups(o);
+                    if (groups.length > 0) {
+                      return (
+                        <div className="space-y-1">
+                          <Badge tone="blue">{groups.length} alamat split</Badge>
+                          {groups.map((g, idx) => (
+                            <p key={g.key || idx} className="text-[10px] text-gray-600 leading-tight">
+                              <span className="font-semibold text-gray-800">{g.address?.recipient || g.address?.name || `Alamat ${idx + 1}`}</span>
+                              {(g.senderName || g.senderPhone) ? (
+                                <span className="text-purple-700"> · Pengirim: {g.senderName || '—'}{g.senderPhone ? ` (${g.senderPhone})` : ''}</span>
+                              ) : null}
+                            </p>
+                          ))}
+                        </div>
+                      );
+                    }
+                    return <p>{addressText(o) || '—'}</p>;
+                  })()}
                 </td>
                 <td className={TD}>
-                  <p className="text-gray-800">{o.ekspedisi || ' — '}</p>
-                  <p className="text-[10px] text-gray-400">{o.ongkir ? rp(o.ongkir) : ' — '} · {o.weight ? `${o.weight} kg` : ' — '}</p>
+                  <p className="text-gray-800">{o.ekspedisi || '—'}</p>
+                  <p className="text-[10px] text-gray-400 whitespace-nowrap tabular-nums">{o.ongkir ? rp(o.ongkir) : '—'} · {o.weight ? `${o.weight} kg` : '—'}</p>
                 </td>
                 <td className={TD}>
-                  {o.resi ? (
-                    <>
-                      <p className="font-mono text-[11px] font-semibold text-gray-900">{o.resi}</p>
-                      <p className="text-[10px] text-gray-400">{o.shippedAt ? fmtDate(o.shippedAt) : ''}</p>
-                    </>
-                  ) : (
-                    <span className="text-[11px] text-gray-400">Belum ada resi</span>
-                  )}
+                  {(() => {
+                    const groups = splitAddressGroups(o);
+                    const splitWithResi = groups.filter((g) => g.resi);
+                    if (splitWithResi.length > 0) {
+                      return (
+                        <div className="space-y-0.5">
+                          {groups.map((g, idx) => (
+                            <p key={g.key || idx} className="text-[10px] text-gray-700 leading-tight">
+                              <span className="font-medium text-gray-500">{g.address?.recipient || `Alamat ${idx + 1}`}:</span>{' '}
+                              <span className="font-mono font-semibold text-gray-900">{g.resi || o.resi || '—'}</span>
+                            </p>
+                          ))}
+                          {o.shippedAt && <p className="text-[10px] text-gray-400">{fmtDate(o.shippedAt)}</p>}
+                        </div>
+                      );
+                    }
+                    return o.resi ? (
+                      <>
+                        <p className="font-mono text-[11px] font-semibold text-gray-900">{o.resi}</p>
+                        <p className="text-[10px] text-gray-400">{o.shippedAt ? fmtDate(o.shippedAt) : ''}</p>
+                      </>
+                    ) : (
+                      <span className="text-[11px] text-gray-400">Belum ada resi</span>
+                    );
+                  })()}
                 </td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   <Badge
                     tone={
                       o.shipStatus === SHIP.DITERIMA
@@ -144,8 +175,8 @@ export default function FinanceShippingResiTab({
                     {o.shipStatus}
                   </Badge>
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
                     <Button
                       size="xs"
                       variant="outline"
@@ -178,6 +209,19 @@ export default function FinanceShippingResiTab({
                     )}
                     {shipTab === 'dikirim' && (
                       <>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          icon="edit"
+                          onClick={() =>
+                            setResiModal({
+                              order: o,
+                              form: { resi: o.resi || '', notify: false }
+                            })
+                          }
+                        >
+                          Edit Resi
+                        </Button>
                         <Button size="xs" variant="outline" icon="chat" onClick={() => openWA(o, 'shipped')}>
                           WA
                         </Button>

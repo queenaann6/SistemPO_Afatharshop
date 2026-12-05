@@ -77,7 +77,7 @@ export default function OwnerTransferTab({
                 <th className={TH}>Tujuan</th>
                 <th className={TH}>Rekening</th>
                 <th className={`${TH} text-right`}>Nominal</th>
-                <th className={`${TH} text-right`}>Aksi</th>
+                <th className={`${TH} text-center`}>Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -87,7 +87,7 @@ export default function OwnerTransferTab({
                     <button
                       type="button"
                       onClick={() => setPrDetailId(r.id)}
-                      className="font-bold text-sky-700 hover:underline cursor-pointer"
+                      className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                     >
                       {r.code}
                     </button>
@@ -105,9 +105,9 @@ export default function OwnerTransferTab({
                       {r.accountNo} a.n {r.holder}
                     </p>
                   </td>
-                  <td className={`${TD} text-right font-bold text-gray-900`}>{rp(r.amount)}</td>
-                  <td className={`${TD} text-right`}>
-                    <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                  <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(r.amount)}</td>
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-1.5 flex-wrap">
                       <Button
                         size="xs"
                         variant="gold"
@@ -185,7 +185,7 @@ export default function OwnerTransferTab({
               <th className={`${TH} text-right`}>Nominal</th>
               <th className={TH}>Ditransfer</th>
               <th className={TH}>Catatan</th>
-              <th className={TH}>Bukti</th>
+              <th className={`${TH} text-center`}>Bukti</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -198,7 +198,7 @@ export default function OwnerTransferTab({
                     <button
                       type="button"
                       onClick={() => setPrDetailId(r.id)}
-                      className="font-bold text-sky-700 hover:underline cursor-pointer"
+                      className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                     >
                       {r.code}
                     </button>
@@ -207,7 +207,7 @@ export default function OwnerTransferTab({
                     <p className="font-semibold text-gray-900">{r.purpose}</p>
                     <p className="text-[10px] text-gray-400">{r.bank}</p>
                   </td>
-                  <td className={`${TD} text-right font-bold text-gray-900`}>{rp(r.amount)}</td>
+                  <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(r.amount)}</td>
                   <td className={TD}>
                     <p className="font-medium text-gray-800">{r.transfer?.by || '—'}</p>
                     <p className="text-[10px] text-gray-400">
@@ -219,16 +219,18 @@ export default function OwnerTransferTab({
                       {r.transfer?.note || '—'}
                     </p>
                   </td>
-                  <td className={TD}>
-                    <ProofThumb
-                      src={r.transfer?.proof}
-                      onClick={() =>
-                        setProofView({
-                          src: r.transfer.proof,
-                          title: `Bukti transfer ${r.code}`
-                        })
-                      }
-                    />
+                  <td className={`${TD} text-center`}>
+                    <div className="flex justify-center">
+                      <ProofThumb
+                        src={r.transfer?.proof}
+                        onClick={() =>
+                          setProofView({
+                            src: r.transfer.proof,
+                            title: `Bukti transfer ${r.code}`
+                          })
+                        }
+                      />
+                    </div>
                   </td>
                 </tr>
               ))}

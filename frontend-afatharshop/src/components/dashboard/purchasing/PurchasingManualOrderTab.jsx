@@ -28,6 +28,14 @@ export default function PurchasingManualOrderTab({
   setDraftList = () => {},
   submitDrafts = () => {}
 }) {
+  const invoiceGroupCount = new Set(
+    draftList.map((item) =>
+      item.produkId
+        ? `${String(item.mitraId)}::${String(item.produkId)}`
+        : `${String(item.mitraId)}::${String(item.key)}`
+    )
+  ).size;
+
   return (
     <>
       <PageHead
@@ -82,7 +90,7 @@ export default function PurchasingManualOrderTab({
               <Select
                 value={draft.produkId}
                 onChange={(e) => {
-                  const product = products.find((x) => x.id === e.target.value);
+                  const product = products.find((x) => String(x.id) === String(e.target.value));
                   setDraft({
                     ...draft,
                     produkId: e.target.value,
@@ -169,44 +177,44 @@ export default function PurchasingManualOrderTab({
                       {draftPreview.mitra.name} · {draftPreview.mitra.level}
                     </span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Fee mitra / pcs</span>
-                    <span className="font-semibold text-gray-800">
+                    <span className="font-semibold text-gray-800 whitespace-nowrap tabular-nums">
                       {draftPreview.disc}% · {rp(draftPreview.feeNominal)}
                     </span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Harga satuan</span>
-                    <span className="font-semibold text-gray-800">{rp(draftPreview.pricing?.price)}</span>
+                    <span className="font-semibold text-gray-800 whitespace-nowrap tabular-nums">{rp(draftPreview.pricing?.price)}</span>
                   </div>
                   <div className="border-t border-dashed border-gray-200 my-2" />
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Bruto</span>
-                    <span className="text-gray-800">{rp(draftPreview.amounts?.gross)}</span>
+                    <span className="text-gray-800 whitespace-nowrap tabular-nums">{rp(draftPreview.amounts?.gross)}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Fee mitra dipotong</span>
-                    <span className="text-rose-600">-{rp(draftPreview.amounts?.feeMitraNominal)}</span>
+                    <span className="text-rose-600 whitespace-nowrap tabular-nums">-{rp(draftPreview.amounts?.feeMitraNominal)}</span>
                   </div>
-                  <div className="flex justify-between font-bold text-gray-900">
+                  <div className="flex justify-between gap-2 font-bold text-gray-900">
                     <span>Subtotal</span>
-                    <span>{rp(draftPreview.amounts?.subtotal)}</span>
+                    <span className="whitespace-nowrap tabular-nums">{rp(draftPreview.amounts?.subtotal)}</span>
                   </div>
-                  <div className="flex justify-between text-emerald-700">
+                  <div className="flex justify-between gap-2 text-emerald-700">
                     <span>Diskon brand (pabrik)</span>
-                    <span>{rp(draftPreview.amounts?.brandDiscountNominal)}</span>
+                    <span className="whitespace-nowrap tabular-nums">{rp(draftPreview.amounts?.brandDiscountNominal)}</span>
                   </div>
-                  <div className="flex justify-between text-emerald-700">
+                  <div className="flex justify-between gap-2 text-emerald-700">
                     <span>Fee perusahaan</span>
-                    <span>{rp(draftPreview.amounts?.feeCompanyNominal)}</span>
+                    <span className="whitespace-nowrap tabular-nums">{rp(draftPreview.amounts?.feeCompanyNominal)}</span>
                   </div>
-                  <div className="flex justify-between text-gray-600">
+                  <div className="flex justify-between gap-2 text-gray-600">
                     <span>DP ({draft.dpPct}%)</span>
-                    <span>{rp(draftPreview.amounts?.dpNominal)}</span>
+                    <span className="whitespace-nowrap tabular-nums">{rp(draftPreview.amounts?.dpNominal)}</span>
                   </div>
-                  <div className="flex justify-between text-gray-600">
+                  <div className="flex justify-between gap-2 text-gray-600">
                     <span>Pelunasan</span>
-                    <span>{rp(draftPreview.amounts?.pelunasanNominal)}</span>
+                    <span className="whitespace-nowrap tabular-nums">{rp(draftPreview.amounts?.pelunasanNominal)}</span>
                   </div>
                   {draftPreview.variant && (
                     <div className="mt-2 bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-[10px] text-gray-500">
@@ -223,12 +231,19 @@ export default function PurchasingManualOrderTab({
             </div>
           </Card>
 
-          <Card title="Daftar Pesanan" subtitle={`${draftList.length} item siap diterbitkan`}>
+          <Card
+            title="Daftar Pesanan"
+            subtitle={
+              draftList.length
+                ? `${draftList.length} item · ${invoiceGroupCount} invoice siap diterbitkan`
+                : '0 item siap diterbitkan'
+            }
+          >
             <div className="divide-y divide-gray-100">
               {draftList.map((item) => {
-                const p = products.find((x) => x.id === item.produkId);
-                const m = mitra.find((x) => x.id === item.mitraId);
-                const v = p?.variants.find((x) => x.id === item.variantId);
+                const p = products.find((x) => String(x.id) === String(item.produkId));
+                const m = mitra.find((x) => String(x.id) === String(item.mitraId));
+                const v = p?.variants.find((x) => String(x.id) === String(item.variantId));
                 return (
                   <div key={item.key} className="px-3.5 py-2.5 flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -257,7 +272,7 @@ export default function PurchasingManualOrderTab({
             </div>
             <div className="p-3.5 border-t border-gray-100">
               <Button className="w-full" disabled={!draftList.length} onClick={submitDrafts}>
-                Terbitkan {draftList.length || ''} Pesanan
+                {draftList.length ? `Terbitkan ${invoiceGroupCount} Invoice (${draftList.length} item)` : 'Terbitkan Pesanan'}
               </Button>
             </div>
           </Card>

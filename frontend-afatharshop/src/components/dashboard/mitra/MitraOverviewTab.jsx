@@ -11,6 +11,7 @@ import {
   WalletIcon,
   CheckIcon
 } from '../../Icons';
+import { formatRupiah } from '../../../utils/formatRupiah';
 
 export default function MitraOverviewTab({
   currentUser,
@@ -89,7 +90,7 @@ export default function MitraOverviewTab({
               <WalletIcon className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-lg sm:text-xl font-bold text-emerald-600 mt-2">
+          <p className="text-lg sm:text-xl font-bold text-emerald-600 mt-2 whitespace-nowrap tabular-nums">
             {currentUser?.balance || 'Rp 0'}
           </p>
           <p className="text-[10px] text-stone-400 mt-1">Klik untuk top up / cek mutasi &rarr;</p>
@@ -106,7 +107,7 @@ export default function MitraOverviewTab({
               <DocumentTextIcon className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-lg sm:text-xl font-bold text-[#6B1416] mt-2">
+          <p className="text-lg sm:text-xl font-bold text-[#6B1416] mt-2 whitespace-nowrap tabular-nums">
             {currentUser?.totalBill || 'Rp 0'}
           </p>
           <p className="text-[10px] text-stone-400 mt-1">
@@ -193,11 +194,11 @@ export default function MitraOverviewTab({
             <div className="w-11 h-11 rounded-2xl bg-sky-50 text-sky-600 border border-sky-100 flex items-center justify-center shrink-0">
               <ReloadIcon className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-bold text-stone-500 uppercase tracking-wider">
                 BULAN SEBELUMNYA
               </p>
-              <p className="text-lg sm:text-xl font-bold text-stone-900 mt-0.5">
+              <p className="text-lg sm:text-xl font-bold text-stone-900 mt-0.5 whitespace-nowrap tabular-nums">
                 Rp 0
               </p>
             </div>
@@ -208,12 +209,12 @@ export default function MitraOverviewTab({
             <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center shrink-0">
               <CartIcon className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-bold text-stone-500 uppercase tracking-wider">
                 BULAN INI
               </p>
-              <p className="text-lg sm:text-xl font-bold text-emerald-600 mt-0.5">
-                Rp {Number(bulanIniPembelian || 0).toLocaleString('id-ID')}
+              <p className="text-lg sm:text-xl font-bold text-emerald-600 mt-0.5 whitespace-nowrap tabular-nums">
+                {formatRupiah(bulanIniPembelian)}
               </p>
             </div>
           </div>
@@ -233,11 +234,11 @@ export default function MitraOverviewTab({
             <div className="w-11 h-11 rounded-2xl bg-rose-50 text-rose-600 border border-rose-100 flex items-center justify-center shrink-0">
               <ChartBarIcon className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-bold text-stone-500 uppercase tracking-wider">
                 BULAN SEBELUMNYA
               </p>
-              <p className="text-lg sm:text-xl font-bold text-stone-900 mt-0.5">
+              <p className="text-lg sm:text-xl font-bold text-stone-900 mt-0.5 whitespace-nowrap tabular-nums">
                 Rp 0
               </p>
             </div>
@@ -248,12 +249,12 @@ export default function MitraOverviewTab({
             <div className="w-11 h-11 rounded-2xl bg-cyan-50 text-cyan-600 border border-cyan-100 flex items-center justify-center shrink-0">
               <TrendingUpIcon className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-bold text-stone-500 uppercase tracking-wider">
                 BULAN INI (ESTIMASI MARGIN)
               </p>
-              <p className="text-lg sm:text-xl font-bold text-cyan-700 mt-0.5">
-                Rp {Number(bulanIniProfit || 0).toLocaleString('id-ID')}
+              <p className="text-lg sm:text-xl font-bold text-cyan-700 mt-0.5 whitespace-nowrap tabular-nums">
+                {formatRupiah(bulanIniProfit)}
               </p>
             </div>
           </div>

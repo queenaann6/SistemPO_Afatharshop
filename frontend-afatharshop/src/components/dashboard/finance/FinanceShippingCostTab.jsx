@@ -12,10 +12,14 @@ import {
   TH,
   TableWrap,
   addressText,
+  buildOngkirModalState,
   copyText,
   fmtDate,
+  num,
+  orderShippingTargets,
   payTone,
   rp,
+  splitAddressGroups,
   sumBy
 } from '../poCore';
 import {
@@ -87,7 +91,7 @@ export default function FinanceShippingCostTab({
               <th className={TH}>Mitra</th>
               <th className={TH}>Produk</th>
               <th className={TH}>Alamat Pengiriman</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -97,7 +101,7 @@ export default function FinanceShippingCostTab({
                   <button
                     type="button"
                     onClick={() => setDetailInvoice(o.invoice)}
-                    className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                   >
                     {o.invoice}
                   </button>
@@ -112,15 +116,28 @@ export default function FinanceShippingCostTab({
                   <p className="text-[10px] text-gray-400">{o.variant} · {o.qty} pcs</p>
                 </td>
                 <td className={`${TD} max-w-[260px] text-[11px] text-gray-600`}>
-                  <p>{addressText(o) || '—'}</p>
-                  {extractOrderShippingLabels(o).length > 1 && (
-                    <Badge tone="blue" className="mt-1">
-                      {extractOrderShippingLabels(o).length} alamat split
-                    </Badge>
-                  )}
+                  {(() => {
+                    const targets = orderShippingTargets(o);
+                    if (targets.some((t) => t.isSplit)) {
+                      return (
+                        <div className="space-y-1">
+                          <Badge tone="blue">{targets.length} alamat split</Badge>
+                          {targets.map((t, idx) => (
+                            <p key={t.key || idx} className="text-[10px] text-gray-600 leading-tight">
+                              <span className="font-semibold text-gray-800">{t.recipient}</span>
+                              {t.courierName ? ` (${t.courierName})` : ''} · {t.qtyTotal} pcs
+                              {t.senderName ? ` · Pengirim: ${t.senderName}${t.senderPhone ? ` (${t.senderPhone})` : ''}` : ''}
+                              {t.ongkir > 0 ? <span className="text-emerald-700 font-semibold whitespace-nowrap tabular-nums"> · {rp(t.ongkir)}</span> : ''}
+                            </p>
+                          ))}
+                        </div>
+                      );
+                    }
+                    return <p>{addressText(o) || '—'}</p>;
+                  })()}
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
                     <Button
                       size="xs"
                       variant="outline"
@@ -143,17 +160,7 @@ export default function FinanceShippingCostTab({
                     <Button
                       size="xs"
                       icon="truck"
-                      onClick={() =>
-                        setOngkirModal({
-                          order: o,
-                          form: {
-                            ekspedisi: o.ekspedisi || '',
-                            ongkir: o.ongkir || '',
-                            weight: o.weight || '',
-                            note: o.shippingNote || ''
-                          }
-                        })
-                      }
+                      onClick={() => setOngkirModal(buildOngkirModalState(o))}
                     >
                       Input Ongkir
                     </Button>
@@ -185,28 +192,54 @@ export default function FinanceShippingCostTab({
               <th className={TH}>Ekspedisi</th>
               <th className={`${TH} text-right`}>Berat</th>
               <th className={`${TH} text-right`}>Ongkir</th>
-              <th className={TH}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {orders
               .filter((o) => o.ongkir > 0)
-              .map((o) => (
+              .map((o) => {
+                const targets = orderShippingTargets(o);
+                const hasSplits = targets.some((t) => t.isSplit);
+                const pendingSplitCount = hasSplits ? targets.filter((t) => num(t.ongkir) <= 0).length : 0;
+                return (
                 <tr key={o.invoice} className="hover:bg-gray-50/70">
                   <td className={TD}>
-                    <p className="font-semibold text-gray-900">{o.invoice}</p>
+                    <button
+                      type="button"
+                      onClick={() => setDetailInvoice(o.invoice)}
+                      className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
+                    >
+                      {o.invoice}
+                    </button>
                     <p className="text-[10px] text-gray-400">{o.produk}</p>
+                    {pendingSplitCount > 0 && (
+                      <Badge tone="amber" className="mt-0.5">
+                        {pendingSplitCount} alamat belum diisi ongkir
+                      </Badge>
+                    )}
                   </td>
                   <td className={TD}>{o.mitraName}</td>
-                  <td className={TD}>{o.ekspedisi || ' — '}</td>
-                  <td className={`${TD} text-right`}>{o.weight ? `${o.weight} kg` : ' — '}</td>
-                  <td className={`${TD} text-right font-bold text-gray-900`}>{rp(o.ongkir)}</td>
                   <td className={TD}>
+                    <p>{o.ekspedisi || '—'}</p>
+                    {hasSplits && (
+                      <div className="mt-0.5 space-y-0.5">
+                        {targets.map((t, idx) => (
+                          <p key={t.key || idx} className="text-[10px] text-gray-500">
+                            {t.recipient}: {t.courierName || '—'} · <span className="whitespace-nowrap tabular-nums">{t.ongkir > 0 ? rp(t.ongkir) : 'Belum diisi'}</span>
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className={`${TD} text-right whitespace-nowrap tabular-nums`}>{o.weight ? `${o.weight} kg` : '—'}</td>
+                  <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(o.ongkir)}</td>
+                  <td className={`${TD} text-center`}>
                     <Badge tone={payTone(o.ongkirStatus)}>{o.ongkirStatus || '—'}</Badge>
                   </td>
-                  <td className={`${TD} text-right`}>
-                    <div className="flex items-center justify-end gap-1.5">
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-1.5">
                       <Button size="xs" variant="outline" onClick={() => openWA(o, 'ongkir')}>
                         Tagih WA
                       </Button>
@@ -214,24 +247,15 @@ export default function FinanceShippingCostTab({
                         size="xs"
                         variant="ghost"
                         icon="edit"
-                        onClick={() =>
-                          setOngkirModal({
-                            order: o,
-                            form: {
-                              ekspedisi: o.ekspedisi || '',
-                              ongkir: o.ongkir || '',
-                              weight: o.weight || '',
-                              note: o.shippingNote || ''
-                            }
-                          })
-                        }
+                        onClick={() => setOngkirModal(buildOngkirModalState(o))}
                       >
                         Ubah
                       </Button>
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
           </tbody>
         </TableWrap>
         {orders.filter((o) => o.ongkir > 0).length === 0 && (

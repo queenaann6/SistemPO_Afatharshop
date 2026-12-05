@@ -28,7 +28,7 @@ class SupplierController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Daftar Supplier dari Database',
+            'message' => 'Daftar Supplier berhasil dimuat.',
             'total'   => $data->count(),
             'data'    => $data,
         ], 200);

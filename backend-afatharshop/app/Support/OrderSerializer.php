@@ -22,9 +22,37 @@ class OrderSerializer
             'items.address',
             'invoice.installments',
             'invoice.payments',
+            'statusHistories',
         ]);
 
         $invoice = $order->invoice;
+        $payments = $invoice ? $invoice->payments : collect();
+        $revertedNotes = [];
+        foreach ($order->statusHistories->sortBy('id') as $hist) {
+            $noteStr = (string) ($hist->note ?? '');
+            if (preg_match('/^Mutasi kas \[([^\]]+)\] dihapus oleh Owner:\s*(.+)$/i', $noteStr, $m)) {
+                $stageKey = strtolower(trim($m[1]));
+                $reasonText = trim($m[2]);
+                $hasNewerPayment = $payments->contains(function (Payment $p) use ($stageKey, $invoice, $hist) {
+                    $pStage = 'ongkir';
+                    if ($p->installment_id && $invoice) {
+                        $inst = $invoice->installments->firstWhere('id', $p->installment_id);
+                        $pStage = strtolower((string) ($inst?->type ?? ''));
+                    }
+                    $matchesStage = $pStage === $stageKey || (str_starts_with($stageKey, 'cicilan') && str_starts_with($pStage, 'cicilan'));
+                    if (!$matchesStage) {
+                        return false;
+                    }
+                    $payTime = $p->uploaded_at ?? $p->created_at;
+                    return $hist->created_at ? ($payTime && $payTime->greaterThanOrEqualTo($hist->created_at)) : true;
+                });
+                if ($hasNewerPayment) {
+                    unset($revertedNotes[$stageKey]);
+                } else {
+                    $revertedNotes[$stageKey] = $reasonText;
+                }
+            }
+        }
         $items = $order->items;
         $variantIds = $items->pluck('product_variant_id')->filter()->unique()->values()->all();
         $usedMap = ProductVariant::usedQuantitiesByVariantIds($variantIds);
@@ -47,6 +75,7 @@ class OrderSerializer
             'ready_at'          => optional($order->ready_at)->toIso8601String(),
             'courier_name'      => $order->courier_name,
             'tracking_number'   => $order->tracking_number,
+            'atur_sebelum_kirim'=> empty($order->address_id) && !$order->is_split_address && (float) $order->shipping_cost <= 0,
             'notes'             => $order->notes,
             'is_split_address'  => (bool) $order->is_split_address,
             'subtotal'          => (float) $order->subtotal,
@@ -67,6 +96,7 @@ class OrderSerializer
             'deleted_at'        => optional($order->deleted_at)->toIso8601String(),
             'deleted_by'        => $order->deleted_by,
             'delete_reason'     => $order->delete_reason,
+            'reverted_notes'    => $revertedNotes,
             'user'              => $order->user ? [
                 'id'     => $order->user->id,
                 'name'   => $order->user->nama,

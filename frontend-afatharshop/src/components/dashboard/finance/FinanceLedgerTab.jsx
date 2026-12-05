@@ -87,7 +87,7 @@ export default function FinanceLedgerTab({
               <th className={`${TH} text-right`}>Nominal</th>
               <th className={TH}>Bank</th>
               <th className={TH}>Oleh</th>
-              <th className={TH}>Status</th>
+              <th className={`${TH} text-center`}>Status</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -104,13 +104,12 @@ export default function FinanceLedgerTab({
                   {l.note && <p className="text-[10px] text-gray-400">{l.note}</p>}
                 </td>
                 <td className={TD}>{l.mitraName}</td>
-                <td className={`${TD} text-right font-bold ${l.direction === 'out' ? 'text-rose-600' : 'text-emerald-700'}`}>
-                  {l.direction === 'out' ? ' - ' : '+'}
-                  {rp(l.nominal)}
+                <td className={`${TD} text-right font-bold whitespace-nowrap tabular-nums ${l.direction === 'out' ? 'text-rose-600' : 'text-emerald-700'}`}>
+                  {l.direction === 'out' ? rp(-Math.abs(Number(l.nominal || 0))) : `+${rp(l.nominal)}`}
                 </td>
-                <td className={TD}>{l.bank || ' — '}</td>
-                <td className={TD}>{l.by || ' — '}</td>
-                <td className={TD}>
+                <td className={TD}>{l.bank || '—'}</td>
+                <td className={TD}>{l.by || '—'}</td>
+                <td className={`${TD} text-center`}>
                   <Badge tone={l.status === PREQ.TRANSFERRED || l.status === 'Transfer' ? 'teal' : l.status === PAY.ACC ? 'emerald' : 'amber'}>
                     {l.status}
                   </Badge>

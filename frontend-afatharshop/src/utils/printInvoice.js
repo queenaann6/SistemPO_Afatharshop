@@ -63,11 +63,14 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
   };
 
   const formatRupiah = (val) => {
-    const num = Math.round(Number(val) || 0);
-    return `Rp ${num.toLocaleString('id-ID')}`;
+    const numVal = Number(val);
+    const safe = Number.isFinite(numVal) ? Math.round(numVal) : 0;
+    if (safe < 0) return `-Rp ${Math.abs(safe).toLocaleString('id-ID')}`;
+    return `Rp ${safe.toLocaleString('id-ID')}`;
   };
 
   const orderNo = clean(order.orderNo) || clean(order.invoice) || '-';
+  const officialInvoiceNo = clean(order.invoiceNumber) || '';
   const orderDate = formatOrderDate(order.date || order.checkoutDate || order.settledAt || order.created_at);
 
   const addressObj = order.address && typeof order.address === 'object' ? order.address : null;
@@ -210,24 +213,53 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
 
   const rawStatus = clean(order.status || order.paymentStatus || '');
   const cleanStatus = rawStatus.toLowerCase();
+  const detailedStages =
+    (Array.isArray(order.stageDetails) && order.stageDetails.length && order.stageDetails) ||
+    (Array.isArray(order._projectMeta?.paymentStagesDetailed) && order._projectMeta.paymentStagesDetailed.length && order._projectMeta.paymentStagesDetailed) ||
+    (Array.isArray(order.paymentStages) && order.paymentStages.length && order.paymentStages) ||
+    [];
+
   const dpVerified = order.dpStatus === 'ACC' || cleanStatus.includes('dp terbayar');
+  const dp2Verified =
+    order.dp2Status === 'ACC' ||
+    String(order.dp2Status || '').toLowerCase() === 'lunas' ||
+    detailedStages.some(
+      (stg, idx) =>
+        (String(stg.type || '').toLowerCase().startsWith('cicilan') || (idx > 0 && idx < detailedStages.length - 1)) &&
+        ['acc', 'lunas'].includes(String(stg.status || '').toLowerCase())
+    );
   const pelunasanVerified = order.pelunasanStatus === 'ACC';
   const ongkirVerified = order.ongkirStatus === 'ACC';
   const statusLunas =
     cleanStatus === 'selesai' || cleanStatus === 'lunas' || cleanStatus === 'paid' || cleanStatus.startsWith('lunas');
 
   const dpNominal = Number(order.dpNominal) || 0;
-  const pelunasanDue = Number(order.pelunasanNominal) || Math.max(0, (totalPrice || orderSubtotal) - dpNominal);
+  const dp2Nominal =
+    Number(order.dp2Nominal) ||
+    detailedStages.reduce((sum, stg, idx) => {
+      const isMiddle =
+        String(stg.type || '').toLowerCase().startsWith('cicilan') ||
+        (stg.type !== 'dp' && stg.type !== 'pelunasan' && idx > 0 && idx < detailedStages.length - 1);
+      return isMiddle ? sum + (Number(stg.amount) || 0) : sum;
+    }, 0);
+  const pelunasanDue =
+    Number(order.pelunasanNominal) ||
+    Math.max(0, (totalPrice || orderSubtotal) - dpNominal - dp2Nominal);
   const dpPaid = dpVerified ? dpNominal : 0;
+  const dp2Paid = dp2Verified ? dp2Nominal : 0;
   const pelunasanPaid = pelunasanVerified ? pelunasanDue : 0;
   const ongkirPaid = ongkirVerified ? ongkir : 0;
-  const paidAmount = statusLunas ? totalDue : Number(order.paidAmount) || dpPaid + pelunasanPaid + ongkirPaid;
+  const paidAmount = statusLunas
+    ? totalDue
+    : Number(order.paidAmount) || dpPaid + dp2Paid + pelunasanPaid + ongkirPaid;
   const isPaid = statusLunas || (totalDue > 0 && paidAmount >= totalDue - 1);
   const isWaitingVerification =
     !isPaid &&
     (String(order.dpStatus || '').toLowerCase().includes('menunggu') ||
+      String(order.dp2Status || '').toLowerCase().includes('menunggu') ||
       String(order.pelunasanStatus || '').toLowerCase().includes('menunggu') ||
       String(order.ongkirStatus || '').toLowerCase().includes('menunggu') ||
+      detailedStages.some((stg) => String(stg.status || '').toLowerCase().includes('menunggu')) ||
       cleanStatus.includes('menunggu') ||
       cleanStatus.includes('verifikasi'));
 
@@ -236,7 +268,9 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
     : isWaitingVerification
     ? 'MENUNGGU VERIFIKASI'
     : paidAmount > 0
-    ? dpPaid > 0 && !pelunasanPaid && !ongkirPaid
+    ? dpPaid > 0 && dp2Paid > 0 && !pelunasanPaid && !ongkirPaid
+      ? 'DP 1 & DP 2 TERVERIFIKASI'
+      : dpPaid > 0 && !pelunasanPaid && !ongkirPaid
       ? 'DP TERVERIFIKASI'
       : 'DIBAYAR SEBAGIAN'
     : 'BELUM BAYAR';
@@ -247,8 +281,6 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
     : paidAmount > 0
     ? 'status-partial'
     : 'status-unpaid';
-
-  const remainingAmount = Math.max(0, totalDue - paidAmount);
 
   /* ---------------- Rincian tagihan & riwayat transfer (tersinkron) -------- */
   const activeBanks = (Array.isArray(bankAccounts) ? bankAccounts : []).filter(
@@ -264,7 +296,9 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
 
   const dpPctInvoice =
     Number(order.dpPct) ||
-    (totalDue > 0 && dpNominal > 0 ? Math.round((dpNominal / totalDue) * 100) : 0);
+    ((totalPrice || totalDue) > 0 && dpNominal > 0
+      ? Math.round((dpNominal / (totalPrice || totalDue)) * 100)
+      : 0);
 
   const normalizeStageLabel = (label, index, total) => {
     const raw = String(label || '').trim();
@@ -286,18 +320,35 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
   };
 
   const schemeStages = (() => {
+    const baseAmount = totalPrice || orderSubtotal;
+    if (Array.isArray(detailedStages) && detailedStages.length >= 2) {
+      const usableDetailed = detailedStages.filter((s) => Number(s?.pct ?? s?.percent) > 0 || Number(s?.amount) > 0);
+      if (usableDetailed.length >= 2) {
+        return usableDetailed.map((s, i, arr) => {
+          const pct = Number(s.pct ?? s.percent) || (baseAmount > 0 && Number(s.amount) > 0 ? Math.round((Number(s.amount) / baseAmount) * 100) : 0);
+          return {
+            label: normalizeStageLabel(s.label || s.stage || s.type, i, arr.length),
+            pct,
+            amount: Number(s.amount) || (baseAmount > 0 ? Math.round((baseAmount * pct) / 100) : 0),
+            date: clean(s.date || s.due_at)
+          };
+        });
+      }
+    }
     const rows = stageRowsOf(order);
     if (rows) {
       return rows.map((s, i, arr) => ({
         label: normalizeStageLabel(s.label, i, arr.length),
         pct: Number(s.pct) || 0,
+        amount: Number(s.amount) || (baseAmount > 0 ? Math.round((baseAmount * (Number(s.pct) || 0)) / 100) : 0),
         date: clean(s.date)
       }));
     }
-    const pcts = defaultStagePcts(order.terminCount, dpPctInvoice || DEFAULT_DP_PCT);
+    const pcts = defaultStagePcts(order.terminCount || (order.hasDp2 || dp2Nominal > 0 ? 3 : 2), dpPctInvoice || DEFAULT_DP_PCT);
     return pcts.map((pct, index, arr) => ({
       label: normalizeStageLabel('', index, arr.length),
       pct,
+      amount: baseAmount > 0 ? Math.round((baseAmount * pct) / 100) : 0,
       date: index === arr.length - 1 ? clean(order.pelunasanDueDate) : ''
     }));
   })();
@@ -349,11 +400,12 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
     return null;
   };
 
-  // 1. DP
+  // 1. DP / DP 1
   const dpPaymentObj = order.dpPayment || findPaymentForStage(order.dpInstallmentId, 'dp');
   const dpIsDep = isDepositStage('dpBank', 'dpNote', order.isDpDeposit, dpPaymentObj);
   const dpRowDate = clean(order.dpPaidAt) || clean(order.dpDate) || clean(dpPaymentObj?.verified_at) || clean(dpPaymentObj?.uploaded_at) || clean(order.dpVerifiedAt) || clean(order.dpSubmittedAt);
-  const dpLabel = order.paymentStages && order.paymentStages.length > 2 ? 'DP 1' : 'DP';
+  const hasMultiDp = Boolean(order.hasDp2 || dp2Nominal > 0 || schemeStages.length > 2 || detailedStages.length > 2);
+  const dpLabel = hasMultiDp ? 'DP 1' : 'DP';
   if (dpVerified || isWaitingStatus(order.dpStatus) || Boolean(order.dpProof) || (dpPaymentObj && Number(dpPaymentObj.amount) > 0) || dpRowDate) {
     const bank = dpIsDep
       ? { bank: 'Deposit', account: 'Saldo Deposit' }
@@ -368,34 +420,77 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
     });
   }
 
-  // 2. Tahap DP 2 / cicilan lanjutan (hanya tampil jika sudah ada transaksi / pembayaran)
-  if (Array.isArray(order.paymentStages)) {
-    order.paymentStages.forEach((stg, sIdx) => {
-      if (stg.type === 'dp' || stg.type === 'pelunasan') return;
-      const stgPay = stg.payment || findPaymentForStage(stg.id, 'cicilan');
-      const stgIsDep = isDepositStage('', '', false, stgPay) || isDepositStr(stg.bank);
-      const isAcc = String(stg.status || '').toLowerCase() === 'acc' || String(stg.status || '').toLowerCase() === 'lunas';
-      const hasProof = Boolean(stg.proof || stgPay?.image || stgPay?.proof_url);
+  // 2. Tahap DP 2 / cicilan lanjutan (sinkron antara projectOrder mitra & coreOrder admin)
+  let pushedDp2Stage = false;
+  if (Array.isArray(detailedStages) && detailedStages.length > 2) {
+    detailedStages.forEach((stg, sIdx) => {
+      const stgType = String(stg.type || '').toLowerCase();
+      if (stgType === 'dp' || stgType === 'pelunasan' || (!stgType && (sIdx === 0 || sIdx === detailedStages.length - 1))) return;
+      const stgPay = stg.payment || findPaymentForStage(stg.id || order.dp2InstallmentId, 'cicilan');
+      const resolvedStatus = stg.status || order.dp2Status || '';
+      const resolvedProof = stg.proof || stgPay?.image || stgPay?.proof_url || order.dp2Proof || '';
+      const stgIsDep = isDepositStage('dp2Bank', 'dp2Note', order.isDp2Deposit, stgPay) || isDepositStr(stg.bank);
+      const isAcc = String(resolvedStatus).toLowerCase() === 'acc' || String(resolvedStatus).toLowerCase() === 'lunas';
+      const hasProof = Boolean(resolvedProof);
       const hasPayRecord = Boolean(stgPay && (Number(stgPay.nominal) > 0 || Number(stgPay.amount) > 0));
+      const stgDate =
+        clean(stgPay?.verified_at) ||
+        clean(stgPay?.uploaded_at) ||
+        clean(stgPay?.date) ||
+        clean(order.dp2PaidAt) ||
+        clean(order.dp2Date) ||
+        clean(order.dp2VerifiedAt) ||
+        clean(order.dp2SubmittedAt);
 
-      // HANYA tampilkan di Riwayat Pembayaran jika sudah dibayar / diajukan
-      if (!isAcc && !hasProof && !hasPayRecord && !isWaitingStatus(stg.status)) {
+      if (!isAcc && !hasProof && !hasPayRecord && !isWaitingStatus(resolvedStatus) && !stgDate) {
         return;
       }
 
-      const stgDate = clean(stgPay?.verified_at) || clean(stgPay?.uploaded_at) || clean(stgPay?.date) || clean(order.date);
-      const label = normalizeStageLabel(stg.label || `DP ${sIdx + 1}`, sIdx, order.paymentStages.length);
+      const label = normalizeStageLabel(stg.label || `DP ${sIdx + 1}`, sIdx, detailedStages.length);
+      const stgPct = Number(stg.pct) || Number(order.dp2Pct) || 0;
+      const stgBank = stgIsDep
+        ? { bank: 'Deposit', account: 'Saldo Deposit' }
+        : {
+            bank: clean(stgPay?.bank) || clean(stg.bank) || clean(order.dp2Bank) || (defaultBank ? clean(defaultBank.bank) : ''),
+            account: clean(stgPay?.account) || clean(stg.account) || clean(order.dp2BankAccount) || (defaultBank ? clean(defaultBank.accountNo) : '')
+          };
 
+      pushedDp2Stage = true;
       paymentRows.push({
-        date: stgDate,
-        bank: stgIsDep ? 'Deposit' : (clean(stgPay?.bank) || clean(stg.bank) || (defaultBank ? clean(defaultBank.bank) : '')),
-        account: stgIsDep ? 'Saldo Deposit' : (clean(stgPay?.account) || clean(stg.account) || (defaultBank ? clean(defaultBank.accountNo) : '')),
-        label,
-        amount: Number(stgPay?.nominal) || Number(stg.amount) || 0,
+        date: stgDate || clean(order.date),
+        ...stgBank,
+        label: `${label}${stgPct && !label.includes('%') ? ` ${stgPct}%` : ''}`,
+        amount: Number(stgPay?.nominal) || Number(stg.amount) || dp2Nominal || 0,
         verified: isAcc,
-        waiting: isWaitingStatus(stg.status) || hasProof
+        waiting: !isAcc && (isWaitingStatus(resolvedStatus) || hasProof)
       });
     });
+  }
+
+  if (!pushedDp2Stage && (order.hasDp2 || dp2Nominal > 0)) {
+    const dp2PaymentObj = order.dp2Payment || findPaymentForStage(order.dp2InstallmentId, 'cicilan');
+    const dp2IsDep = isDepositStage('dp2Bank', 'dp2Note', order.isDp2Deposit, dp2PaymentObj);
+    const dp2RowDate =
+      clean(order.dp2PaidAt) ||
+      clean(order.dp2Date) ||
+      clean(dp2PaymentObj?.verified_at) ||
+      clean(dp2PaymentObj?.uploaded_at) ||
+      clean(order.dp2VerifiedAt) ||
+      clean(order.dp2SubmittedAt);
+    if (dp2Verified || isWaitingStatus(order.dp2Status) || Boolean(order.dp2Proof) || (dp2PaymentObj && Number(dp2PaymentObj.amount) > 0) || dp2RowDate) {
+      const bank = dp2IsDep
+        ? { bank: 'Deposit', account: 'Saldo Deposit' }
+        : bankForStage('dp2Bank', 'dp2BankAccount', 'dp2Note', dp2IsDep, dp2PaymentObj);
+      const dp2PctVal = Number(order.dp2Pct) || (schemeStages[1]?.pct ? Number(schemeStages[1].pct) : 0);
+      paymentRows.push({
+        date: dp2RowDate,
+        ...bank,
+        label: `DP 2${dp2PctVal ? ` ${dp2PctVal}%` : ''}`,
+        amount: dp2Nominal || Number(dp2PaymentObj?.amount) || 0,
+        verified: dp2Verified,
+        waiting: !dp2Verified && (isWaitingStatus(order.dp2Status) || Boolean(order.dp2Proof))
+      });
+    }
   }
 
   // 3. Pelunasan
@@ -449,7 +544,50 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
     });
   }
 
-  const totalTransfer = paymentRows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
+  // Hanya baris pembayaran yang sudah diverifikasi (uang benar-benar diterima)
+  // yang dihitung ke Total Transfer / Sudah Dibayar / Sisa Pembayaran, agar
+  // angka invoice selalu konsisten dengan pembayaran yang diterima Finance.
+  const totalTransfer = paymentRows.reduce(
+    (sum, row) => sum + (row.verified ? (Number(row.amount) || 0) : 0),
+    0
+  );
+  const receivedAmount = statusLunas ? totalDue : Math.min(totalDue, totalTransfer);
+  const balanceDue = Math.max(0, totalDue - receivedAmount);
+
+  // Rincian alamat & ongkir split (bila ada multi-alamat dalam 1 invoice)
+  const splitShippingGroups = (() => {
+    const map = new Map();
+    (rawItems || []).forEach((it) => {
+      (it.splits || []).forEach((sp) => {
+        const key = String(sp.address?.id ?? sp.address?.recipient ?? sp.id ?? '');
+        if (!key) return;
+        if (!map.has(key)) {
+          const addrObj = sp.address || {};
+          const addrStr =
+            clean(addrObj.address) ||
+            [addrObj.street, addrObj.subdistrict, addrObj.district, addrObj.city, addrObj.province, addrObj.postalCode]
+              .map(clean)
+              .filter(Boolean)
+              .join(', ');
+          map.set(key, {
+            key,
+            recipient: clean(addrObj.recipient || addrObj.name) || recipientName,
+            phone: clean(addrObj.phone) || recipientPhone,
+            address: addrStr || '-',
+            courier: clean(sp.courier?.name),
+            ongkir: Number(sp.ongkir ?? sp.shipping_cost) || 0,
+            qty: 0
+          });
+        }
+        const g = map.get(key);
+        g.qty += Math.max(0, Number(sp.qty) || 0);
+        if (sp.courier?.name) g.courier = clean(sp.courier.name);
+        const spCost = Number(sp.ongkir ?? sp.shipping_cost) || 0;
+        if (spCost > 0) g.ongkir = spCost;
+      });
+    });
+    return [...map.values()];
+  })();
 
   const origin =
     typeof window !== 'undefined' && window.location.origin
@@ -867,6 +1005,8 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
       font-weight: 600;
       color: #374151;
       background: #f9fafb;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
 
     /* Riwayat Pembayaran */
@@ -1023,7 +1163,7 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
       <tr>
         <td class="two-col-cell">
           <div class="cell-lbl">Nomor Invoice</div>
-          <div class="cell-val mono">${esc(orderNo)}</div>
+          <div class="cell-val mono">${esc(officialInvoiceNo || orderNo)}${officialInvoiceNo && officialInvoiceNo !== orderNo ? ` <span style="font-size: 9px; font-weight: 500; color: #6b7280;">(${esc(orderNo)})</span>` : ''}</div>
         </td>
         <td class="two-col-cell">
           <div class="cell-lbl">Tanggal Order</div>
@@ -1066,8 +1206,8 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
           .map(
             (s) =>
               `<span class="scheme-chip">${esc(s.label)} · ${s.pct}%${
-                s.date ? ` · ${formatOrderDate(s.date)}` : ''
-              }</span>`
+                s.amount > 0 ? ` (${formatRupiah(s.amount)})` : ''
+              }${s.date ? ` · ${formatOrderDate(s.date)}` : ''}</span>`
           )
           .join('')}
         <span class="scheme-chip">Total Tagihan · ${formatRupiah(totalDue)}</span>
@@ -1078,10 +1218,23 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
     <div class="shipping-section">
       <div class="shipping-label">TUJUAN PENGIRIMAN</div>
       <div class="shipping-content">
-        <div class="shipping-recipient">
+        ${
+          splitShippingGroups.length > 0
+            ? splitShippingGroups
+                .map(
+                  (g, idx) => `<div style="${idx > 0 ? 'margin-top: 5px; padding-top: 5px; border-top: 1px dashed #e5e7eb;' : ''}">
+          <div class="shipping-recipient">
+            <strong>Alamat #${idx + 1}: ${esc(g.recipient)}</strong> ${g.phone ? `<span style="font-family: monospace;">(${esc(g.phone)})</span>` : ''}${g.courier ? ` &middot; <span style="font-size: 9px; color: #374151;">${esc(g.courier)}</span>` : ''}${g.ongkir > 0 ? ` &middot; <strong style="color: #065f46;">Ongkir ${formatRupiah(g.ongkir)}</strong>` : ''}
+          </div>
+          <div class="shipping-address">${esc(g.address)} (${g.qty} pcs)</div>
+        </div>`
+                )
+                .join('')
+            : `<div class="shipping-recipient">
           <strong>${esc(recipientName)}</strong> ${recipientPhone ? `<span style="font-family: monospace;">(${esc(recipientPhone)})</span>` : ''}
         </div>
-        <div class="shipping-address">${esc(recipientAddress)}</div>
+        <div class="shipping-address">${esc(recipientAddress)}</div>`
+        }
       </div>
     </div>
 
@@ -1192,21 +1345,34 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
           <span class="lbl">Biaya Pengiriman</span>
           <span class="val num-rp">${ongkir > 0 ? formatRupiah(ongkir) : 'Rp 0'}</span>
         </div>
+        ${
+          ongkir > 0 && splitShippingGroups.some((g) => g.ongkir > 0)
+            ? splitShippingGroups
+                .filter((g) => g.ongkir > 0)
+                .map(
+                  (g, idx) => `<div class="summary-row" style="font-size: 9px; color: #6b7280; padding-left: 8px;">
+          <span class="lbl">• Alamat #${idx + 1} (${esc(g.recipient)}${g.courier ? ` · ${esc(g.courier)}` : ''})</span>
+          <span class="val num-rp">${formatRupiah(g.ongkir)}</span>
+        </div>`
+                )
+                .join('')
+            : ''
+        }
         <div class="summary-row bold">
           <span class="lbl">Total Pembayaran</span>
           <span class="val num-rp">${formatRupiah(totalDue)}</span>
         </div>
         ${
-          paidAmount > 0
+          receivedAmount > 0
             ? `<div class="summary-row">
           <span class="lbl">Sudah Dibayar</span>
-          <span class="val num-rp">${formatRupiah(paidAmount)}</span>
+          <span class="val num-rp">${formatRupiah(receivedAmount)}</span>
         </div>`
             : ''
         }
         <div class="summary-row bold">
           <span class="lbl">${isPaid ? 'Pelunasan' : 'Sisa Pembayaran'}</span>
-          <span class="val num-rp">${formatRupiah(remainingAmount)}</span>
+          <span class="val num-rp">${formatRupiah(balanceDue)}</span>
         </div>
       </div>
     </div>
@@ -1261,7 +1427,7 @@ export function buildInvoiceHTML(order, bankAccounts = [], options = {}) {
         </tbody>
       </table>
       <div class="pay-empty">
-        Sisa tagihan: <strong style="color: #111827;">${formatRupiah(remainingAmount)}</strong>
+        Sisa tagihan: <strong class="num-rp" style="color: #111827;">${formatRupiah(balanceDue)}</strong>
         &nbsp;&middot;&nbsp; Status: <strong style="color: #111827;">${statusText}</strong>
       </div>
     </div>

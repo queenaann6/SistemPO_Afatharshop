@@ -133,12 +133,15 @@ class ManagementController extends Controller
     private function findOrderByIdentifier($id, bool $activeOnly = false): ?Order
     {
         $query = $activeOnly ? Order::active() : Order::query();
+        $rawId = trim((string) $id);
 
         return $query
-            ->where(function ($q) use ($id) {
-                $q->where('id', $id)
-                  ->orWhere('order_number', $id)
-                  ->orWhereHas('invoice', fn ($iq) => $iq->where('invoice_number', $id));
+            ->where(function ($q) use ($rawId) {
+                if (is_numeric($rawId)) {
+                    $q->where('id', (int) $rawId);
+                }
+                $q->orWhere('order_number', $rawId)
+                  ->orWhereHas('invoice', fn ($iq) => $iq->where('invoice_number', $rawId));
             })
             ->first();
     }
@@ -178,7 +181,10 @@ class ManagementController extends Controller
 
     public function users(): JsonResponse
     {
-        $users = User::query()->withCount('orders')->orderBy('id')->get();
+        $users = User::query()
+            ->withCount(['orders' => fn ($q) => $q->whereNull('deleted_at')])
+            ->orderBy('id')
+            ->get();
 
         $data = $users->map(function (User $user) {
             return [
@@ -375,7 +381,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Supplier {$name} berhasil dihapus dari database.",
+            'message' => "Supplier {$name} berhasil dihapus.",
         ]);
     }
 
@@ -649,8 +655,24 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Brand {$name} berhasil dihapus dari database.",
+            'message' => "Brand {$name} berhasil dihapus.",
         ]);
+    }
+
+    private function uniqueCategorySlug(string $name, ?int $ignoreId = null): string
+    {
+        $base = Str::slug($name) ?: 'kategori';
+        $slug = $base;
+        $counter = 1;
+        while (
+            Category::where('slug', $slug)
+                ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
+                ->exists()
+        ) {
+            $counter++;
+            $slug = $base . '-' . $counter;
+        }
+        return $slug;
     }
 
     // Categories
@@ -681,9 +703,10 @@ class ManagementController extends Controller
 
         $cat = Category::create([
             'name' => $name,
-            'slug' => Str::slug($name),
+            'slug' => $this->uniqueCategorySlug($name),
             'icon' => $request->icon ?? 'TagIcon',
         ]);
+        $cat->loadCount('products');
 
         $this->logActivity('category.create', 'Master Data', "Kategori {$cat->name} ditambahkan");
 
@@ -707,10 +730,11 @@ class ManagementController extends Controller
                 return $this->duplicateResponse('kategori');
             }
             $cat->name = $name;
-            $cat->slug = Str::slug($name);
+            $cat->slug = $this->uniqueCategorySlug($name, (int) $cat->id);
         }
         if ($request->has('icon')) $cat->icon = $request->icon;
         $cat->save();
+        $cat->loadCount('products');
 
         $this->logActivity('category.update', 'Master Data', "Kategori {$cat->name} diperbarui");
 
@@ -793,7 +817,8 @@ class ManagementController extends Controller
             $query->where(function ($q) use ($s) {
                 $q->whereRaw('LOWER(name) LIKE ?', ["%{$s}%"])
                     ->orWhereRaw('LOWER(article_code) LIKE ?', ["%{$s}%"])
-                    ->orWhereRaw('LOWER(series) LIKE ?', ["%{$s}%"]);
+                    ->orWhereRaw('LOWER(series) LIKE ?', ["%{$s}%"])
+                    ->orWhereHas('category', fn ($cq) => $cq->whereRaw('LOWER(name) LIKE ?', ["%{$s}%"]));
             });
         }
 
@@ -1085,7 +1110,7 @@ class ManagementController extends Controller
         if (!is_dir($targetDir) && !@mkdir($targetDir, 0775, true) && !is_dir($targetDir)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Folder upload di server tidak dapat dibuat. Periksa izin tulis folder public/.',
+                'message' => 'Gagal menyiapkan penyimpanan berkas. Silakan coba lagi atau hubungi administrator.',
             ], 500);
         }
 
@@ -1101,7 +1126,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Berkas berhasil diunggah ke server.',
+            'message' => 'Berkas berhasil diunggah.',
             'data'    => [
                 'path' => $path,
                 'url'  => $request->getSchemeAndHttpHost() . $path,
@@ -1354,18 +1379,40 @@ class ManagementController extends Controller
             return response()->json(['success' => false, 'message' => 'Ekspedisi tidak ditemukan.'], 404);
         }
 
-        $used = Order::where('courier_name', $courier->name)->count();
+        $courierName = trim((string) $courier->name);
+        $courierCode = trim((string) ($courier->code ?? ''));
+        $matchNames = array_values(array_unique(array_filter([
+            mb_strtolower($courierName),
+            $courierCode !== '' ? mb_strtolower($courierCode) : null,
+        ])));
+
+        $matchQuery = function ($q) use ($matchNames) {
+            $q->whereNotNull('courier_name')
+                ->where(function ($wq) use ($matchNames) {
+                    foreach ($matchNames as $val) {
+                        $wq->orWhereRaw('LOWER(TRIM(courier_name)) = ?', [$val]);
+                    }
+                });
+        };
+
+        // Hanya hitung pesanan aktif (tidak menghitung pesanan yang sudah diarsipkan/dihapus)
+        $used = Order::active()->where($matchQuery)->count();
         if ($used > 0) {
             return $this->linkedResponse('Ekspedisi', 'pesanan', $used);
         }
 
-        $name = $courier->name;
-        $courier->delete();
-        $this->logActivity('delete', 'courier', "Ekspedisi {$name} dihapus.");
+        DB::transaction(function () use ($courier, $matchQuery) {
+            // Bersihkan referensi ekspedisi pada pesanan yang sudah masuk arsip terhapus
+            Order::trashedOnly()->where($matchQuery)->update(['courier_name' => null]);
+
+            $courier->delete();
+        });
+
+        $this->logActivity('delete', 'courier', "Ekspedisi {$courierName} dihapus.");
 
         return response()->json([
             'success' => true,
-            'message' => "Ekspedisi {$name} berhasil dihapus.",
+            'message' => "Ekspedisi {$courierName} berhasil dihapus.",
         ]);
     }
 
@@ -1476,14 +1523,14 @@ class ManagementController extends Controller
         $this->logActivity('user.create', 'Pengguna', "Pengguna {$user->nama} ({$user->role}/{$user->level}) ditambahkan");
         $this->notify(
             (int) $user->id,
-            'Selamat datang di Afathar Shop',
+            'Selamat datang di Afatharshop',
             'Akun kamu sudah aktif. Password awal: ' . $password . ' — segera ganti di profil kamu.',
             'success'
         );
 
         return response()->json([
             'success' => true,
-            'message' => "Pengguna {$user->nama} ({$user->role}) berhasil ditambahkan ke database.",
+            'message' => "Pengguna {$user->nama} ({$user->role}) berhasil ditambahkan.",
             'data'    => [
                 'id'              => $user->id,
                 'nama'            => $user->nama,
@@ -1595,8 +1642,23 @@ class ManagementController extends Controller
             $user->level = $r === 'mitra' ? ($user->isMitra() ? $user->level : 'reseller') : $r;
         }
         $wasActive = (bool) $user->is_active;
+        $requestedActive = $request->has('is_active') ? $request->boolean('is_active') : $wasActive;
+        if ($wasActive && !$requestedActive) {
+            if ($actor && (int) $actor->id === (int) $user->id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Tidak dapat menonaktifkan akun Anda sendiri yang sedang aktif digunakan.',
+                ], 422);
+            }
+            if ($this->userHasActiveUnpaidBills($user)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Akun tidak dapat dinonaktifkan karena masih memiliki tagihan aktif.',
+                ], 422);
+            }
+        }
         if ($request->has('is_active')) {
-            $user->is_active = $request->boolean('is_active');
+            $user->is_active = $requestedActive;
         }
         if ($request->has('deposit_balance')) {
             $newBalance = (float) $request->deposit_balance;
@@ -1645,7 +1707,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Data pengguna {$user->nama} berhasil diperbarui di database.",
+            'message' => "Data pengguna {$user->nama} berhasil diperbarui.",
             'data'    => [
                 'id'              => $user->id,
                 'nama'            => $user->nama,
@@ -1665,10 +1727,38 @@ class ManagementController extends Controller
         ]);
     }
 
+    protected function userHasActiveUnpaidBills(User $user): bool
+    {
+        return Order::query()
+            ->where('user_id', $user->id)
+            ->whereNull('deleted_at')
+            ->whereRaw("UPPER(COALESCE(marketing_status, '')) NOT IN ('TOLAK', 'DITOLAK', 'REJECT', 'REJECTED')")
+            ->where(function ($q) {
+                $q->whereRaw("LOWER(COALESCE(status, '')) NOT LIKE '%batal%'")
+                  ->whereRaw("LOWER(COALESCE(status, '')) NOT LIKE '%tolak%'")
+                  ->whereRaw("LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'")
+                  ->whereRaw("LOWER(COALESCE(status, '')) NOT LIKE '%reject%'");
+            })
+            ->where(function ($q) {
+                $q->whereHas('invoice', function ($iq) {
+                    $iq->whereRaw("LOWER(COALESCE(status, '')) NOT IN ('lunas', 'batal')")
+                       ->where(function ($wq) {
+                           $wq->where('outstanding_amount', '>', 0)
+                              ->orWhereRaw('COALESCE(total_amount, 0) > COALESCE(paid_amount, 0)')
+                              ->orWhereRaw("LOWER(COALESCE(status, '')) != 'lunas'");
+                       });
+                })->orWhere(function ($oq) {
+                    $oq->whereDoesntHave('invoice')
+                       ->where('total_amount', '>', 0);
+                });
+            })
+            ->exists();
+    }
+
     public function destroyUser($id): JsonResponse
     {
         $actor = auth('api')->user();
-        if ($actor && $actor->role !== 'owner') {
+        if (!$actor || $actor->role !== 'owner') {
             return response()->json([
                 'success' => false,
                 'message' => 'Hanya Owner yang dapat menghapus akun pengguna.',
@@ -1735,10 +1825,16 @@ class ManagementController extends Controller
             \App\Models\Wishlist::where('user_id', $user->id)->delete();
             Notification::where('user_id', $user->id)->delete();
             $user->addresses()->delete();
+            $paymentRequestActorValues = array_values(array_unique(array_filter([
+                (string) $user->id,
+                $user->nama !== null ? trim((string) $user->nama) : null,
+                $user->name !== null ? trim((string) $user->name) : null,
+            ], fn ($v) => $v !== null && $v !== '')));
+
             PaymentRequest::where('created_by', $user->id)->delete();
-            PaymentRequest::where('marketing_by', $user->id)->update(['marketing_by' => null]);
-            PaymentRequest::where('owner_by', $user->id)->update(['owner_by' => null]);
-            PaymentRequest::where('transfer_by', $user->id)->update(['transfer_by' => null]);
+            PaymentRequest::whereIn('marketing_by', $paymentRequestActorValues)->update(['marketing_by' => null]);
+            PaymentRequest::whereIn('owner_by', $paymentRequestActorValues)->update(['owner_by' => null]);
+            PaymentRequest::whereIn('transfer_by', $paymentRequestActorValues)->update(['transfer_by' => null]);
             ActivityLog::where('user_id', $user->id)->delete();
 
             // Lepaskan relasi verifier jika user ini pernah memverifikasi transaksi
@@ -1752,7 +1848,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Pengguna {$nama} berhasil dihapus dari database.",
+            'message' => "Pengguna {$nama} berhasil dihapus.",
         ]);
     }
 
@@ -1784,7 +1880,7 @@ class ManagementController extends Controller
 
         try {
             $brandId = $this->resolveRef(Brand::class, $request->brand_id, $request->brand, 'brand');
-            $categoryId = $this->resolveRef(Category::class, $request->category_id, $request->category, 'kategori');
+            $categoryId = $this->resolveCategoryRef($request->category_id, $request->category);
             $batchId = $this->resolveRef(PoBatch::class, $request->po_batch_id, $request->batch, 'batch PO');
         } catch (\InvalidArgumentException $e) {
             return $this->invalidRefResponse($e->getMessage());
@@ -1798,8 +1894,8 @@ class ManagementController extends Controller
 
         $product = DB::transaction(function () use ($request, $name, $brandId, $categoryId, $batchId) {
             $batchModel = $batchId ? PoBatch::find($batchId) : null;
-            $tutupPo = ($request->filled('tutup_po') && ($ts = strtotime($request->tutup_po)) && $ts > 0)
-                ? date('Y-m-d H:i:s', $ts)
+            $tutupPo = $request->filled('tutup_po')
+                ? $this->normalizeCloseDateTime((string) $request->tutup_po)
                 : ($batchModel?->close_date ? $batchModel->close_date->format('Y-m-d H:i:s') : null);
 
             $rawOpenDate = $request->input('open_date') ?? $request->input('openDate');
@@ -1812,7 +1908,7 @@ class ManagementController extends Controller
             $resolvedEst = $this->resolveEstimatedShipment($rawEst !== null ? (string) $rawEst : null, $batchModel);
 
             $status = $request->status ?? 'pre_order';
-            if ($batchModel && $batchModel->status === 'closed' && $status === 'pre_order') {
+            if ($batchModel && $batchModel->isClosed() && $status === 'pre_order' && (!$tutupPo || strtotime($tutupPo) <= time())) {
                 $status = 'closed_po';
             }
 
@@ -1862,7 +1958,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Produk {$product->name} berhasil disimpan ke database.",
+            'message' => "Produk {$product->name} berhasil disimpan.",
             'data'    => $this->productPayload($product),
         ], 201);
     }
@@ -1879,7 +1975,7 @@ class ManagementController extends Controller
                 $product->brand_id = $this->resolveRef(Brand::class, $request->brand_id, $request->brand, 'brand');
             }
             if ($request->has('category_id') || $request->has('category')) {
-                $product->category_id = $this->resolveRef(Category::class, $request->category_id, $request->category, 'kategori');
+                $product->category_id = $this->resolveCategoryRef($request->category_id, $request->category);
             }
             if ($request->has('po_batch_id') || $request->has('batch')) {
                 $product->po_batch_id = $this->resolveRef(PoBatch::class, $request->po_batch_id, $request->batch, 'batch PO');
@@ -1956,6 +2052,14 @@ class ManagementController extends Controller
         if ($request->input('status') === 'pre_order' && !$request->has('is_active')) {
             $product->is_active = true;
         }
+        // Buka PO kembali: jika diaktifkan sebagai pre_order tetapi jadwal tutup sudah
+        // lewat/kosong, perpanjang tutup_po agar isClosedPo() tidak langsung menutup lagi.
+        if ($product->status === 'pre_order' && (!$product->tutup_po || now()->greaterThanOrEqualTo($product->tutup_po))) {
+            $batchClose = $product->po_batch_id ? PoBatch::find($product->po_batch_id)?->close_date : null;
+            $product->tutup_po = ($batchClose && now()->lessThan($batchClose))
+                ? $batchClose
+                : now()->addDays(7)->format('Y-m-d H:i:s');
+        }
         if ($request->has('estimated_shipment') || $request->has('readyEstimate') || $request->has('ready_estimate')) {
             $rawEst = $request->input('estimated_shipment') ?? $request->input('readyEstimate') ?? $request->input('ready_estimate');
             $batchModel = $product->po_batch_id ? PoBatch::find($product->po_batch_id) : null;
@@ -1984,7 +2088,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Produk {$product->name} berhasil diperbarui di database.",
+            'message' => "Produk {$product->name} berhasil diperbarui.",
             'data'    => $this->productPayload($product->fresh(['brand.supplier', 'category', 'batch', 'variants', 'prices.level'])),
         ]);
     }
@@ -2065,7 +2169,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Produk {$name} berhasil dihapus dari database.",
+            'message' => "Produk {$name} berhasil dihapus.",
         ]);
     }
 
@@ -2114,7 +2218,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Batch PO {$batch->name} berhasil dibuat di database.",
+            'message' => "Batch PO {$batch->name} berhasil dibuat.",
             'data'    => $batch->load('brand'),
         ], 201);
     }
@@ -2152,6 +2256,14 @@ class ManagementController extends Controller
             }
         }
 
+        // Buka PO kembali: batch open dengan close_date kosong/lewat akan langsung
+        // ditutup lagi oleh autoCloseExpired(). Perpanjang close_date dan turunkan ke produk.
+        $extendedClose = false;
+        if ($batch->status === 'open' && (!$batch->close_date || now()->greaterThanOrEqualTo($batch->close_date))) {
+            $batch->close_date = now()->addDays(7);
+            $extendedClose = true;
+        }
+
         try {
             if ($request->has('brand_id') || $request->has('brand')) {
                 $batch->brand_id = $this->resolveRef(Brand::class, $request->brand_id, $request->brand, 'brand');
@@ -2167,7 +2279,7 @@ class ManagementController extends Controller
         if ($request->has('status')) {
             $productUpdates['status'] = $batch->status === 'closed' ? 'closed_po' : 'pre_order';
         }
-        if ($request->filled('close_date')) {
+        if ($request->filled('close_date') || $extendedClose) {
             $productUpdates['tutup_po'] = $batch->close_date;
         }
         if ($request->filled('estimated_shipment')) {
@@ -2182,7 +2294,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Batch PO {$batch->name} berhasil diperbarui di database.",
+            'message' => "Batch PO {$batch->name} berhasil diperbarui.",
             'data'    => $batch->load('brand'),
         ]);
     }
@@ -2206,7 +2318,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Batch PO {$name} berhasil dihapus dari database.",
+            'message' => "Batch PO {$name} berhasil dihapus.",
         ]);
     }
 
@@ -2552,6 +2664,12 @@ class ManagementController extends Controller
         if (!$user) {
             $user = auth('api')->user();
         }
+        if ($user && isset($user->is_active) && !$user->is_active) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akun mitra sedang dinonaktifkan dan tidak dapat melakukan transaksi pesanan baru.',
+            ], 422);
+        }
 
         $variants = ProductVariant::with('product.brand')
             ->whereIn('id', collect($request->items)->pluck('product_variant_id'))
@@ -2671,7 +2789,8 @@ class ManagementController extends Controller
             ]);
 
             $product = $variants->first()?->product;
-            $plan = TerminPlan::split($subtotal, TerminPlan::forProduct($product, null, now()));
+            $dpPct = $request->filled('dp_pct') ? (float) $request->dp_pct : null;
+            $plan = TerminPlan::split($subtotal, TerminPlan::forProduct($product, $dpPct, now()));
 
             foreach ($plan as $stage) {
                 Installment::create([
@@ -2768,8 +2887,55 @@ class ManagementController extends Controller
         if ($request->filled('courier_name')) {
             $order->courier_name = trim((string) $request->courier_name);
         }
+        $splitResisInput = $request->input('split_resis');
+        if (is_array($splitResisInput) && count($splitResisInput) > 0) {
+            $order->loadMissing('items');
+            $collectedResis = [];
+            foreach ($order->items as $item) {
+                $splits = $item->splits;
+                if (!is_array($splits) || empty($splits)) {
+                    continue;
+                }
+                $changedSplits = false;
+                foreach ($splits as &$sp) {
+                    $spAddrId = (string) ($sp['address']['id'] ?? '');
+                    $spRecipient = (string) ($sp['address']['recipient'] ?? '');
+                    $spKey = (string) ($sp['address']['id'] ?? $sp['address']['recipient'] ?? $sp['id'] ?? '');
+                    $matchedResi = null;
+                    if ($spKey !== '' && array_key_exists($spKey, $splitResisInput)) {
+                        $matchedResi = $splitResisInput[$spKey];
+                    } elseif ($spAddrId !== '' && array_key_exists($spAddrId, $splitResisInput)) {
+                        $matchedResi = $splitResisInput[$spAddrId];
+                    } elseif ($spRecipient !== '' && array_key_exists($spRecipient, $splitResisInput)) {
+                        $matchedResi = $splitResisInput[$spRecipient];
+                    }
+                    if ($matchedResi !== null) {
+                        $trimmedResi = trim((string) $matchedResi);
+                        $sp['resi'] = $trimmedResi;
+                        $changedSplits = true;
+                        if ($trimmedResi !== '') {
+                            $collectedResis[] = $trimmedResi;
+                        }
+                    } elseif (!empty($sp['resi'])) {
+                        $collectedResis[] = trim((string) $sp['resi']);
+                    }
+                }
+                unset($sp);
+                if ($changedSplits) {
+                    $item->splits_data = json_encode(array_values($splits));
+                    $item->save();
+                }
+            }
+            if (!$request->filled('tracking_number') && !empty($collectedResis)) {
+                $uniqueResis = array_values(array_unique(array_filter($collectedResis)));
+                $order->tracking_number = mb_substr(implode(', ', $uniqueResis), 0, 100);
+                $order->shipped_at = $request->filled('shipped_at') || $request->filled('shippedAt')
+                    ? Carbon::parse($request->input('shipped_at') ?? $request->input('shippedAt'))
+                    : ($order->shipped_at ?? now());
+            }
+        }
         if ($request->filled('tracking_number')) {
-            $order->tracking_number = trim((string) $request->tracking_number);
+            $order->tracking_number = mb_substr(trim((string) $request->tracking_number), 0, 100);
             $order->shipped_at = $request->filled('shipped_at') || $request->filled('shippedAt')
                 ? Carbon::parse($request->input('shipped_at') ?? $request->input('shippedAt'))
                 : ($order->shipped_at ?? now());
@@ -2787,6 +2953,19 @@ class ManagementController extends Controller
                 $order->ready_at = $request->filled('ready_at') || $request->filled('readyAt')
                     ? Carbon::parse($request->input('ready_at') ?? $request->input('readyAt'))
                     : ($order->ready_at ?? now());
+                if (!$request->filled('status') && !in_array($order->status, [
+                    'Menunggu Alamat Mitra',
+                    'Menunggu Input Ongkir',
+                    'Pengisian Alamat',
+                    'Menunggu Pelunasan + Ongkir',
+                    'Menunggu Pelunasan',
+                    'Menunggu Pembayaran Ongkir',
+                    'Siap Kirim',
+                    'Dikirim',
+                    'Selesai',
+                ], true)) {
+                    $order->status = 'Menunggu Alamat Mitra';
+                }
             }
         }
         if ($request->filled('ready_at') || $request->filled('readyAt')) {
@@ -2795,10 +2974,103 @@ class ManagementController extends Controller
         if ($request->has('notes')) {
             $order->notes = $request->notes;
         }
+        $splitShippingsInput = $request->input('split_shippings');
+        $splitShippingTotal = 0.0;
+        $splitCourierNames = [];
+        $splitWeightTotal = 0.0;
+        $splitNotes = [];
+        $splitBreakdownLines = [];
+        if (is_array($splitShippingsInput) && count($splitShippingsInput) > 0) {
+            $order->loadMissing('items');
+            $countedSplitKeys = [];
+            foreach ($order->items as $item) {
+                $splits = $item->splits;
+                if (!is_array($splits) || empty($splits)) {
+                    continue;
+                }
+                $changedSplits = false;
+                foreach ($splits as &$sp) {
+                    $spAddrId = (string) ($sp['address']['id'] ?? '');
+                    $spRecipient = (string) ($sp['address']['recipient'] ?? '');
+                    $spKey = (string) ($sp['address']['id'] ?? $sp['address']['recipient'] ?? $sp['id'] ?? '');
+                    $matchedShip = null;
+                    if ($spKey !== '' && array_key_exists($spKey, $splitShippingsInput) && is_array($splitShippingsInput[$spKey])) {
+                        $matchedShip = $splitShippingsInput[$spKey];
+                    } elseif ($spAddrId !== '' && array_key_exists($spAddrId, $splitShippingsInput) && is_array($splitShippingsInput[$spAddrId])) {
+                        $matchedShip = $splitShippingsInput[$spAddrId];
+                    } elseif ($spRecipient !== '' && array_key_exists($spRecipient, $splitShippingsInput) && is_array($splitShippingsInput[$spRecipient])) {
+                        $matchedShip = $splitShippingsInput[$spRecipient];
+                    }
+
+                    if ($matchedShip !== null) {
+                        if (array_key_exists('ongkir', $matchedShip) || array_key_exists('shipping_cost', $matchedShip)) {
+                            $spOngkir = max(0, (float) ($matchedShip['ongkir'] ?? $matchedShip['shipping_cost'] ?? 0));
+                            $sp['ongkir'] = $spOngkir;
+                            $sp['shipping_cost'] = $spOngkir;
+                            $changedSplits = true;
+                        }
+                        $spCourierName = trim((string) ($matchedShip['courier_name'] ?? $matchedShip['ekspedisi'] ?? ''));
+                        if ($spCourierName !== '') {
+                            $sp['courier'] = [
+                                'id'   => strtolower(trim((string) preg_replace('/[^a-z0-9]+/i', '_', $spCourierName), '_')),
+                                'name' => $spCourierName,
+                            ];
+                            $changedSplits = true;
+                        }
+                        if (array_key_exists('weight_kg', $matchedShip) || array_key_exists('weight', $matchedShip)) {
+                            $rawW = $matchedShip['weight_kg'] ?? $matchedShip['weight'];
+                            $sp['weight'] = $rawW !== '' && $rawW !== null ? max(0, (float) $rawW) : null;
+                            $changedSplits = true;
+                        }
+                        if (array_key_exists('shipping_note', $matchedShip) || array_key_exists('note', $matchedShip)) {
+                            $sp['shipping_note'] = trim((string) ($matchedShip['shipping_note'] ?? $matchedShip['note'] ?? ''));
+                            $changedSplits = true;
+                        }
+                    }
+
+                    $dedupeKey = $spKey !== '' ? $spKey : spl_object_id((object) $sp);
+                    if (!isset($countedSplitKeys[$dedupeKey])) {
+                        $countedSplitKeys[$dedupeKey] = true;
+                        $cost = max(0, (float) ($sp['ongkir'] ?? $sp['shipping_cost'] ?? 0));
+                        $splitShippingTotal += $cost;
+                        $cName = trim((string) ($sp['courier']['name'] ?? ''));
+                        if ($cName !== '') {
+                            $splitCourierNames[] = $cName;
+                        }
+                        if (!empty($sp['weight'])) {
+                            $splitWeightTotal += max(0, (float) $sp['weight']);
+                        }
+                        if (!empty($sp['shipping_note'])) {
+                            $splitNotes[] = ($spRecipient !== '' ? $spRecipient . ': ' : '') . trim((string) $sp['shipping_note']);
+                        }
+                        if ($cost > 0) {
+                            $splitBreakdownLines[] = ($spRecipient !== '' ? $spRecipient : 'Alamat') . ': Rp ' . number_format($cost, 0, ',', '.');
+                        }
+                    }
+                }
+                unset($sp);
+                if ($changedSplits) {
+                    $item->splits_data = json_encode(array_values($splits));
+                    $item->save();
+                }
+            }
+
+            if (!$request->filled('courier_name') && !empty($splitCourierNames)) {
+                $order->courier_name = mb_substr(implode(', ', array_values(array_unique($splitCourierNames))), 0, 100);
+            }
+            if (!$request->has('weight_kg') && !$request->has('weight') && $splitWeightTotal > 0) {
+                $order->weight_kg = round($splitWeightTotal, 2);
+            }
+            if (!$request->has('shipping_note') && !$request->has('shippingNote') && !empty($splitNotes)) {
+                $order->shipping_note = implode(' | ', $splitNotes);
+            }
+        }
         $prevShippingCost = (float) $order->shipping_cost;
         $shippingUpdated = false;
-        if ($request->has('shipping_cost')) {
-            $shipping = max(0, (float) $request->shipping_cost);
+        if ($request->has('shipping_cost') || ($splitShippingTotal > 0 && count($splitShippingsInput ?? []) > 0)) {
+            $shipping = $request->has('shipping_cost')
+                ? max(0, (float) $request->shipping_cost)
+                : round($splitShippingTotal, 2);
             $shippingUpdated = abs($shipping - $prevShippingCost) > 0.01 && $shipping > 0;
             $order->shipping_cost = $shipping;
             $order->total_amount = round((float) $order->subtotal + $shipping, 2);
@@ -2947,7 +3219,25 @@ class ManagementController extends Controller
             // Saldo invoice dihitung dengan satu rumus yang sama seperti
             // verifikasi pembayaran, termasuk ongkir yang tidak punya termin.
             $this->syncInvoiceTotals($invoice);
-            if ($invoice->status === 'lunas' && in_array($order->status, ['Menunggu Pelunasan + Ongkir', 'Menunggu Pelunasan', 'Menunggu Pembayaran Sisa Pelunasan + Ongkir'], true)) {
+            $isGoodsReady = strtolower(trim((string) $order->production_status)) === 'ready';
+            if (
+                !$isGoodsReady &&
+                !$request->filled('production_status') &&
+                ($pelunasanStatusReq === 'ACC' || $pelunasanStatusReq === 'LUNAS' || $dp2StatusReq === 'ACC' || $dp2StatusReq === 'LUNAS') &&
+                in_array($order->status, ['Siap Kirim', 'Lunas', 'Lunas (Siap Kirim)'], true)
+            ) {
+                $order->status = 'Produksi';
+                $order->save();
+            }
+            if ($isGoodsReady && $invoice->status === 'lunas' && in_array($order->status, [
+                'Menunggu Pelunasan + Ongkir',
+                'Menunggu Pelunasan',
+                'Menunggu Pembayaran Sisa Pelunasan + Ongkir',
+                'Menunggu Pembayaran Ongkir',
+                'DP Terbayar (Validasi Selesai)',
+                'Dalam Produksi',
+                'Produksi',
+            ], true)) {
                 $order->status = 'Siap Kirim';
                 $order->ready_at = $order->ready_at ?? now();
                 $order->save();
@@ -2956,10 +3246,11 @@ class ManagementController extends Controller
 
         if ($shippingUpdated && $order->user_id) {
             $courierInfo = $order->courier_name ? " ({$order->courier_name})" : '';
+            $splitInfo = !empty($splitBreakdownLines) ? ' Rincian: ' . implode(', ', $splitBreakdownLines) . '.' : '';
             $this->notify(
                 (int) $order->user_id,
                 'Tagihan Ongkos Kirim Tersedia',
-                "Ongkos kirim pesanan {$order->order_number}{$courierInfo} sebesar Rp " . number_format((float) $order->shipping_cost, 0, ',', '.') . ' telah diinput oleh Finance. Silakan lakukan pembayaran ongkir.',
+                "Ongkos kirim pesanan {$order->order_number}{$courierInfo} sebesar Rp " . number_format((float) $order->shipping_cost, 0, ',', '.') . ' telah diinput oleh Finance.' . $splitInfo . ' Silakan lakukan pembayaran ongkir.',
                 'payment'
             );
         }
@@ -2990,7 +3281,7 @@ class ManagementController extends Controller
         return response()->json([
             'success' => true,
             'message' => "Status pesanan {$order->order_number} berhasil diperbarui menjadi {$order->status}.",
-            'data'    => $this->orderPayload($order->fresh(['user', 'address', 'items.variant.product.brand', 'invoice.installments', 'invoice.payments'])),
+            'data'    => $this->orderPayload($order->fresh(['user', 'address', 'items.address', 'items.variant.product.brand', 'items.variant.product.batch', 'invoice.installments', 'invoice.payments'])),
         ]);
     }
 
@@ -3004,10 +3295,24 @@ class ManagementController extends Controller
             ], 404);
         }
 
-        $order->deleted_at = now();
-        $order->deleted_by = $request->input('deleted_by') ?? auth('api')->user()?->nama ?? 'Purchasing';
-        $order->delete_reason = $request->input('delete_reason') ?? $request->input('reason') ?? null;
-        $order->save();
+        $refunded = 0.0;
+        DB::transaction(function () use ($request, $order, &$refunded) {
+            $order->deleted_at = now();
+            $order->deleted_by = $request->input('deleted_by') ?? auth('api')->user()?->nama ?? 'Purchasing';
+            $order->delete_reason = $request->input('delete_reason') ?? $request->input('reason') ?? null;
+            $order->save();
+
+            $refunded = $this->refundOrderDeposits($order, (int) (auth('api')->id() ?? 0));
+        });
+
+        if ($refunded > 0) {
+            $this->notify(
+                (int) $order->user_id,
+                'Saldo deposit dikembalikan',
+                "Pesanan {$order->order_number} dihapus. Saldo deposit Rp " . number_format($refunded, 0, ',', '.') . ' telah dikembalikan ke akun Anda.',
+                'finance'
+            );
+        }
 
         $this->logActivity('order.trash', 'Penjualan', "Pesanan {$order->order_number} dipindahkan ke arsip terhapus" . ($order->delete_reason ? " ({$order->delete_reason})" : ''));
 
@@ -3028,10 +3333,24 @@ class ManagementController extends Controller
             ], 404);
         }
 
-        $order->deleted_at = null;
-        $order->deleted_by = null;
-        $order->delete_reason = null;
-        $order->save();
+        $revoked = 0.0;
+        DB::transaction(function () use ($order, &$revoked) {
+            $order->deleted_at = null;
+            $order->deleted_by = null;
+            $order->delete_reason = null;
+            $order->save();
+
+            $revoked = $this->revokeOrderDepositRefund($order, (int) (auth('api')->id() ?? 0));
+        });
+
+        if ($revoked > 0) {
+            $this->notify(
+                (int) $order->user_id,
+                'Pesanan dipulihkan',
+                "Pesanan {$order->order_number} dipulihkan. Saldo deposit Rp " . number_format($revoked, 0, ',', '.') . ' yang sebelumnya dikembalikan ditarik kembali.',
+                'finance'
+            );
+        }
 
         $this->logActivity('order.restore', 'Penjualan', "Pesanan {$order->order_number} dipulihkan dari arsip terhapus");
 
@@ -3040,6 +3359,42 @@ class ManagementController extends Controller
             'message' => "Pesanan {$order->order_number} berhasil dipulihkan.",
             'data'    => $this->orderPayload($order->fresh(['user', 'address', 'items.variant.product.brand', 'items.variant.product.batch', 'items.address', 'invoice.installments', 'invoice.payments'])),
         ]);
+    }
+
+    /**
+     * Hapus permanen satu pesanan beserta seluruh data relasi terkait secara atomik.
+     */
+    private function forceDeleteOrderWithRelations(Order $order, int $actorId = 0): void
+    {
+        $this->refundOrderDeposits($order, $actorId);
+
+        $invoices = Invoice::where('order_id', $order->id)->get(['id', 'invoice_number']);
+        $invoiceIds = $invoices->pluck('id')->all();
+        $invoiceNumbers = $invoices->pluck('invoice_number')->filter()->values()->all();
+
+        if (!empty($invoiceIds)) {
+            Payment::whereIn('invoice_id', $invoiceIds)->delete();
+            Installment::whereIn('invoice_id', $invoiceIds)->delete();
+            Invoice::whereIn('id', $invoiceIds)->delete();
+        }
+
+        OrderStatusHistory::where('order_id', $order->id)->delete();
+        OrderItem::where('order_id', $order->id)->delete();
+
+        $keywords = array_values(array_unique(array_filter(array_merge(
+            [$order->order_number],
+            $invoiceNumbers
+        ))));
+        if (!empty($keywords)) {
+            Notification::where(function ($q) use ($keywords) {
+                foreach ($keywords as $kw) {
+                    $q->orWhere('message', 'like', "%{$kw}%")
+                      ->orWhere('title', 'like', "%{$kw}%");
+                }
+            })->delete();
+        }
+
+        Order::where('id', $order->id)->delete();
     }
 
     public function destroyOrder($id): JsonResponse
@@ -3052,26 +3407,99 @@ class ManagementController extends Controller
             ], 404);
         }
 
+        $actor = auth('api')->user();
+        $actorRole = strtolower(trim((string) ($actor?->role ?? $actor?->level ?? '')));
+        if ($actorRole !== 'owner' && $order->deleted_at === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya Owner yang dapat menghapus permanen pesanan aktif. Pindahkan pesanan ke Penjualan Terhapus terlebih dahulu.',
+            ], 403);
+        }
+
         $orderNumber = $order->order_number;
 
-        DB::transaction(function () use ($order) {
-            if ($order->invoice) {
-                $invoice = $order->invoice;
-                Payment::where('invoice_id', $invoice->id)->delete();
-                Installment::where('invoice_id', $invoice->id)->delete();
-                $invoice->delete();
+        DB::transaction(function () use ($order, $actor) {
+            $locked = Order::where('id', $order->id)->lockForUpdate()->first();
+            if ($locked) {
+                $this->forceDeleteOrderWithRelations($locked, (int) ($actor?->id ?? 0));
             }
-
-            $order->items()->delete();
-            $order->statusHistories()->delete();
-            $order->delete();
         });
 
         $this->logActivity('order.delete_permanent', 'Penjualan', "Pesanan {$orderNumber} berhasil dihapus permanen");
 
         return response()->json([
             'success' => true,
-            'message' => "Pesanan {$orderNumber} berhasil dihapus permanen dari database.",
+            'message' => "Pesanan {$orderNumber} berhasil dihapus permanen.",
+        ]);
+    }
+
+    public function emptyTrashedOrders(Request $request): JsonResponse
+    {
+        $actor = auth('api')->user();
+        $actorId = (int) ($actor?->id ?? 0);
+        $hasIdsFilter = $request->has('ids');
+        $rawIds = $hasIdsFilter ? (array) $request->input('ids', []) : [];
+
+        if ($hasIdsFilter && count($rawIds) === 0) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Tidak ada pesanan yang dipilih untuk dihapus.',
+                'data'    => ['deleted_count' => 0, 'deleted_ids' => []],
+            ]);
+        }
+
+        $deletedNumbers = [];
+        $deletedIds = [];
+
+        DB::transaction(function () use ($hasIdsFilter, $rawIds, $actorId, &$deletedNumbers, &$deletedIds) {
+            $query = Order::trashedOnly();
+            if ($hasIdsFilter) {
+                $numericIds = array_values(array_filter(array_map(
+                    fn ($v) => is_numeric($v) ? (int) $v : null,
+                    $rawIds
+                )));
+                $stringCodes = array_values(array_filter(array_map(
+                    fn ($v) => trim((string) $v),
+                    $rawIds
+                ), fn ($v) => $v !== ''));
+
+                $query->where(function ($q) use ($numericIds, $stringCodes) {
+                    if (!empty($numericIds)) {
+                        $q->whereIn('id', $numericIds);
+                    }
+                    if (!empty($stringCodes)) {
+                        $q->orWhereIn('order_number', $stringCodes)
+                          ->orWhereHas('invoice', fn ($iq) => $iq->whereIn('invoice_number', $stringCodes));
+                    }
+                });
+            }
+
+            $orders = $query->lockForUpdate()->get();
+            foreach ($orders as $ord) {
+                $deletedIds[] = $ord->id;
+                $deletedNumbers[] = $ord->order_number;
+                $this->forceDeleteOrderWithRelations($ord, $actorId);
+            }
+        });
+
+        $count = count($deletedIds);
+        if ($count > 0) {
+            $summary = $hasIdsFilter
+                ? "{$count} pesanan terhapus (" . implode(', ', array_slice($deletedNumbers, 0, 5)) . ($count > 5 ? ', ...' : '') . ') dihapus permanen'
+                : "Seluruh arsip Penjualan Terhapus ({$count} pesanan) dikosongkan permanen";
+            $this->logActivity('order.empty_trash', 'Penjualan', $summary);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $count > 0
+                ? "{$count} pesanan di arsip berhasil dihapus permanen."
+                : 'Arsip penjualan terhapus sudah kosong.',
+            'data'    => [
+                'deleted_count'   => $count,
+                'deleted_ids'     => $deletedIds,
+                'deleted_numbers' => $deletedNumbers,
+            ],
         ]);
     }
 
@@ -3193,7 +3621,30 @@ class ManagementController extends Controller
             ]);
         }
 
-        if ($invoice->outstanding_amount <= 0 && in_array($order->status, ['Menunggu Pelunasan + Ongkir', 'Menunggu Pelunasan', 'Menunggu Pembayaran Sisa Pelunasan + Ongkir'], true)) {
+        $isGoodsReady = strtolower(trim((string) $order->production_status)) === 'ready';
+
+        if (!$isGoodsReady) {
+            if ($installment && $installment->type === 'pelunasan') {
+                OrderStatusHistory::create([
+                    'order_id'   => $order->id,
+                    'status'     => $order->status,
+                    'note'       => "Pelunasan {$sourceLabel} (menunggu barang Ready)",
+                    'changed_by' => $actorId,
+                    'created_at' => now(),
+                ]);
+            }
+            return;
+        }
+
+        if ($invoice->outstanding_amount <= 0 && in_array($order->status, [
+            'Menunggu Pelunasan + Ongkir',
+            'Menunggu Pelunasan',
+            'Menunggu Pembayaran Sisa Pelunasan + Ongkir',
+            'Menunggu Pembayaran Ongkir',
+            'DP Terbayar (Validasi Selesai)',
+            'Dalam Produksi',
+            'Produksi',
+        ], true)) {
             $order->status = 'Siap Kirim';
             $order->ready_at = $order->ready_at ?? now();
             $order->save();
@@ -3244,6 +3695,27 @@ class ManagementController extends Controller
             return response()->json(['success' => false, 'message' => $stageErr], 422);
         }
 
+        if ($installment && $installment->status === 'lunas') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pembayaran untuk tahap ini sudah lunas.',
+            ], 422);
+        }
+
+        if ($isOngkirPayment) {
+            $shippingDue = (float) ($invoice->order?->shipping_cost ?? 0);
+            $ongkirPaid = (float) Payment::where('invoice_id', $invoice->id)
+                ->whereNull('installment_id')
+                ->where('status', 'disetujui')
+                ->sum('amount');
+            if ($shippingDue > 0 && $ongkirPaid >= $shippingDue) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pembayaran ongkos kirim sudah lunas.',
+                ], 422);
+            }
+        }
+
         $bankMeta = $this->resolvePaymentBankMeta($request, 'transfer');
 
         $uploadedAt = now();
@@ -3256,19 +3728,32 @@ class ManagementController extends Controller
             }
         }
 
-        $payment = Payment::create([
-            'invoice_id'       => $invoice->id,
-            'installment_id'   => $installment?->id,
-            'amount'           => (float) $request->amount,
-            'proof_url'        => (string) ($request->proof_url ?? ''),
-            'method'           => $bankMeta['method'],
-            'bank_name'        => $bankMeta['bank_name'],
-            'account_number'   => $bankMeta['account_number'],
-            'note'             => $bankMeta['note'],
-            'status'           => 'menunggu_verifikasi',
-            'rejection_reason' => null,
-            'uploaded_at'      => $uploadedAt,
-        ]);
+        $payment = DB::transaction(function () use ($invoice, $installment, $request, $bankMeta, $uploadedAt) {
+            // Gantikan bukti yang masih menunggu verifikasi atau ditolak pada tahap yang sama
+            // agar tidak terjadi duplikasi baris mutasi di Buku Kas.
+            Payment::where('invoice_id', $invoice->id)
+                ->when(
+                    $installment !== null,
+                    fn ($q) => $q->where('installment_id', $installment->id),
+                    fn ($q) => $q->whereNull('installment_id')
+                )
+                ->where('status', '!=', 'disetujui')
+                ->delete();
+
+            return Payment::create([
+                'invoice_id'       => $invoice->id,
+                'installment_id'   => $installment?->id,
+                'amount'           => (float) $request->amount,
+                'proof_url'        => (string) ($request->proof_url ?? ''),
+                'method'           => $bankMeta['method'],
+                'bank_name'        => $bankMeta['bank_name'],
+                'account_number'   => $bankMeta['account_number'],
+                'note'             => $bankMeta['note'],
+                'status'           => 'menunggu_verifikasi',
+                'rejection_reason' => null,
+                'uploaded_at'      => $uploadedAt,
+            ]);
+        });
 
         $paymentLabel = $isOngkirPayment
             ? 'Ongkos Kirim'
@@ -3284,7 +3769,7 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Bukti pembayaran berhasil diunggah ke database.',
+            'message' => 'Bukti pembayaran berhasil diunggah.',
             'data'    => $payment->fresh(['installment', 'invoice.order']),
             'order'   => $freshOrder ? $this->orderPayload($freshOrder) : null,
         ], 201);
@@ -3329,6 +3814,27 @@ class ManagementController extends Controller
             return response()->json(['success' => false, 'message' => $stageErr], 422);
         }
 
+        if ($installment && $installment->status === 'lunas') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pembayaran untuk tahap ini sudah lunas.',
+            ], 422);
+        }
+
+        if ($isOngkirPayment) {
+            $shippingDue = (float) ($invoice->order?->shipping_cost ?? 0);
+            $ongkirPaid = (float) Payment::where('invoice_id', $invoice->id)
+                ->whereNull('installment_id')
+                ->where('status', 'disetujui')
+                ->sum('amount');
+            if ($shippingDue > 0 && $ongkirPaid >= $shippingDue) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pembayaran ongkos kirim sudah lunas.',
+                ], 422);
+            }
+        }
+
         $amount = (float) $request->amount;
         $stageLabel = $isOngkirPayment ? 'ongkir' : ($installment?->type ?: 'tagihan');
 
@@ -3338,6 +3844,17 @@ class ManagementController extends Controller
             if ($balanceBefore < $amount) {
                 abort(422, 'Saldo deposit tidak mencukupi. Sisa saldo Rp ' . number_format($balanceBefore, 0, ',', '.'));
             }
+
+            // Hapus bukti transfer yang masih menunggu verifikasi atau ditolak untuk tahap yang sama
+            // agar tidak terjadi duplikasi mutasi kas ketika dilunasi dengan saldo deposit.
+            Payment::where('invoice_id', $invoice->id)
+                ->when(
+                    $installment !== null,
+                    fn ($q) => $q->where('installment_id', $installment->id),
+                    fn ($q) => $q->whereNull('installment_id')
+                )
+                ->where('status', '!=', 'disetujui')
+                ->delete();
 
             $payment = Payment::create([
                 'invoice_id'       => $invoice->id,
@@ -3412,6 +3929,128 @@ class ManagementController extends Controller
                 ],
             ], 201);
         });
+    }
+
+    /**
+     * Bersihkan saldo deposit yang sudah terpakai untuk order (net dari refund/penarikan
+     * sebelumnya). Idempoten: pemanggilan berulang hanya mengembalikan sisa yang belum
+     * direfund. Dipakai saat pesanan dihapus / dihapus permanen.
+     */
+    private function refundOrderDeposits(Order $order, int $actorId = 0): float
+    {
+        $invoice = $order->invoice;
+        if (!$invoice) {
+            return 0.0;
+        }
+
+        $used = (float) DepositTransaction::where('type', 'used')
+            ->where('reference_type', 'invoice')
+            ->where('reference_id', $invoice->id)
+            ->sum('amount');
+        if ($used <= 0) {
+            return 0.0;
+        }
+
+        $netRefunded = $this->depositRefundedNet($order);
+        $amount = round($used - $netRefunded, 2);
+        if ($amount <= 0) {
+            return 0.0;
+        }
+
+        $user = User::where('id', $order->user_id)->lockForUpdate()->first();
+        if (!$user) {
+            return 0.0;
+        }
+
+        $balanceBefore = (float) $user->deposit_balance;
+        $user->deposit_balance = $balanceBefore + $amount;
+        $user->save();
+
+        DepositTransaction::create([
+            'user_id'        => $user->id,
+            'type'           => 'refund',
+            'amount'         => $amount,
+            'proof_url'      => null,
+            'status'         => 'disetujui',
+            'reference_type' => 'order',
+            'reference_id'   => $order->id,
+            'description'    => "Pengembalian saldo deposit untuk pesanan {$order->order_number} yang dihapus",
+            'balance_before' => $balanceBefore,
+            'balance_after'  => $balanceBefore + $amount,
+            'verified_by'    => $actorId ?: null,
+            'verified_at'    => now(),
+            'created_at'     => now(),
+        ]);
+
+        $this->logActivity(
+            'deposit.refund_on_delete',
+            'Pembayaran',
+            "Saldo deposit Rp " . number_format($amount, 0, ',', '.') . " dikembalikan karena pesanan {$order->order_number} dihapus"
+        );
+
+        return $amount;
+    }
+
+    /**
+     * Tarik kembali refund deposit saat pesanan dipulihkan dari arsip terhapus, agar
+     * saldo mitra konsisten dengan pesanan yang kembali aktif.
+     */
+    private function revokeOrderDepositRefund(Order $order, int $actorId = 0): float
+    {
+        $netRefunded = $this->depositRefundedNet($order);
+        if ($netRefunded <= 0) {
+            return 0.0;
+        }
+
+        $user = User::where('id', $order->user_id)->lockForUpdate()->first();
+        if (!$user) {
+            return 0.0;
+        }
+
+        $balanceBefore = (float) $user->deposit_balance;
+        $amount = min($netRefunded, $balanceBefore);
+        if ($amount <= 0) {
+            return 0.0;
+        }
+
+        $user->deposit_balance = $balanceBefore - $amount;
+        $user->save();
+
+        DepositTransaction::create([
+            'user_id'        => $user->id,
+            'type'           => 'used',
+            'amount'         => $amount,
+            'proof_url'      => null,
+            'status'         => 'disetujui',
+            'reference_type' => 'order',
+            'reference_id'   => $order->id,
+            'description'    => "Penarikan kembali saldo deposit karena pesanan {$order->order_number} dipulihkan",
+            'balance_before' => $balanceBefore,
+            'balance_after'  => $balanceBefore - $amount,
+            'verified_by'    => $actorId ?: null,
+            'verified_at'    => now(),
+            'created_at'     => now(),
+        ]);
+
+        return $amount;
+    }
+
+    /**
+     * Total net refund deposit yang sudah diberikan untuk pesanan ini
+     * (refund dikurangi penarikan kembali).
+     */
+    private function depositRefundedNet(Order $order): float
+    {
+        $refunded = (float) DepositTransaction::where('type', 'refund')
+            ->where('reference_type', 'order')
+            ->where('reference_id', $order->id)
+            ->sum('amount');
+        $revoked = (float) DepositTransaction::where('type', 'used')
+            ->where('reference_type', 'order')
+            ->where('reference_id', $order->id)
+            ->sum('amount');
+
+        return round($refunded - $revoked, 2);
     }
 
     public function verifyPayment(Request $request, $id): JsonResponse
@@ -3510,6 +4149,12 @@ class ManagementController extends Controller
         if (!$user) {
             return response()->json(['success' => false, 'message' => 'Mitra tidak ditemukan.'], 422);
         }
+        if (isset($user->is_active) && !$user->is_active) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akun mitra sedang dinonaktifkan dan tidak dapat mengajukan transaksi deposit.',
+            ], 422);
+        }
 
         try {
             $bankAccountId = $this->resolveMasterRef(BankAccount::class, $request->bank_account_id, 'bank_account_id');
@@ -3554,47 +4199,55 @@ class ManagementController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Pengajuan deposit berhasil dikirim ke database.',
+            'message' => 'Pengajuan deposit berhasil dikirim.',
             'data'    => $this->depositPayload($deposit),
         ], 201);
     }
 
     public function verifyDeposit(Request $request, $id): JsonResponse
     {
-        $deposit = DepositTransaction::find($id);
-        if (!$deposit) {
-            return response()->json(['success' => false, 'message' => 'Data deposit tidak ditemukan.'], 404);
-        }
-
-        if ($deposit->status !== 'menunggu_verifikasi') {
-            return response()->json([
-                'success' => false,
-                'message' => "Deposit ini sudah {$this->statusLabel($deposit->status)} sehingga tidak dapat diverifikasi ulang.",
-            ], 422);
-        }
-
         $isApproved = in_array(strtolower(trim((string) ($request->status ?? 'acc'))), ['acc', 'disetujui', 'berhasil', 'setuju'], true);
+        $actorId = auth('api')->id();
+        $rejectionNote = $request->input('note') ?? $request->input('description') ?? $request->input('notes');
 
-        $deposit->status = $isApproved ? 'disetujui' : 'ditolak';
-        $deposit->verified_by = auth('api')->id();
-        $deposit->verified_at = now();
+        $result = DB::transaction(function () use ($id, $isApproved, $actorId, $rejectionNote) {
+            $deposit = DepositTransaction::where('id', $id)->lockForUpdate()->first();
+            if (!$deposit) {
+                return ['error' => ['Data deposit tidak ditemukan.', 404]];
+            }
 
-        if ($isApproved) {
-            $user = $deposit->user;
-            if ($user) {
-                $deposit->balance_before = (float) $user->deposit_balance;
-                $user->deposit_balance = (float) $user->deposit_balance + (float) $deposit->amount;
-                $user->save();
-                $deposit->balance_after = (float) $user->deposit_balance;
+            if ($deposit->status !== 'menunggu_verifikasi') {
+                return ['error' => ["Deposit ini sudah {$this->statusLabel($deposit->status)} sehingga tidak dapat diverifikasi ulang.", 422]];
             }
-        } else {
-            $deposit->balance_after = $deposit->balance_before;
-            $rejectionNote = $request->input('note') ?? $request->input('description') ?? $request->input('notes');
-            if (!empty($rejectionNote)) {
-                $deposit->description = trim((string) $rejectionNote);
+
+            $deposit->status = $isApproved ? 'disetujui' : 'ditolak';
+            $deposit->verified_by = $actorId;
+            $deposit->verified_at = now();
+
+            if ($isApproved) {
+                $user = $deposit->user_id ? User::where('id', $deposit->user_id)->lockForUpdate()->first() : null;
+                if ($user) {
+                    $deposit->balance_before = (float) $user->deposit_balance;
+                    $user->deposit_balance = round((float) $user->deposit_balance + (float) $deposit->amount, 2);
+                    $user->save();
+                    $deposit->balance_after = (float) $user->deposit_balance;
+                }
+            } else {
+                $deposit->balance_after = $deposit->balance_before;
+                if (!empty($rejectionNote)) {
+                    $deposit->description = trim((string) $rejectionNote);
+                }
             }
+            $deposit->save();
+
+            return ['deposit' => $deposit];
+        });
+
+        if (isset($result['error'])) {
+            return response()->json(['success' => false, 'message' => $result['error'][0]], $result['error'][1]);
         }
-        $deposit->save();
+
+        $deposit = $result['deposit'];
 
         $this->logActivity('deposit.verify', 'Deposit', 'Deposit #' . $deposit->id . " {$deposit->amount} " . $this->statusLabel($deposit->status));
         if ($deposit->user_id) {
@@ -3770,39 +4423,347 @@ class ManagementController extends Controller
         ]);
     }
 
-    public function destroyPayment($id): JsonResponse
-    {
-        $payment = Payment::find($id);
-        if (!$payment) {
-            return response()->json(['success' => false, 'message' => 'Catatan mutasi kas pembayaran tidak ditemukan.'], 404);
-        }
+    /**
+     * Kembalikan dampak pembayaran yang dihapus terhadap cicilan, invoice, dan status pesanan.
+     */
+    private function revertApprovedPayment(
+        Payment $payment,
+        int $actorId,
+        array &$revertedOrderIds,
+        string $revertReason = '',
+        bool $recordOwnerRevert = false
+    ): void {
+        $invoiceId = $payment->invoice_id;
+        $installmentId = $payment->installment_id;
+        $wasApproved = $payment->status === 'disetujui';
+        $installment = $installmentId ? Installment::where('id', $installmentId)->lockForUpdate()->first() : null;
+        $stageKey = $installment ? strtolower((string) $installment->type) : 'ongkir';
+        $stageLabel = $stageKey === 'dp'
+            ? 'DP'
+            : ($stageKey === 'pelunasan'
+                ? 'Pelunasan'
+                : ($stageKey === 'ongkir' ? 'Ongkos Kirim' : 'DP 2 / Cicilan'));
 
-        $ref = $payment->reference ?: 'INV-' . $payment->id;
         $payment->delete();
 
-        $this->logActivity('payment.delete', 'Buku Kas', "Catatan mutasi kas pembayaran {$ref} dihapus oleh owner");
+        if (!$invoiceId) {
+            return;
+        }
+
+        $invoice = Invoice::where('id', $invoiceId)->lockForUpdate()->first();
+        if (!$invoice) {
+            return;
+        }
+
+        if ($wasApproved) {
+            if ($installment) {
+                $remainingPaid = (float) Payment::where('installment_id', $installment->id)
+                    ->where('status', 'disetujui')
+                    ->sum('amount');
+                $installment->paid_amount = max(0, round($remainingPaid, 2));
+                $installment->status = ((float) $installment->amount > 0 && $installment->paid_amount >= (float) $installment->amount)
+                    ? 'lunas'
+                    : 'belum_bayar';
+                $installment->save();
+            }
+
+            $invoice->load('order', 'installments');
+            $this->syncInvoiceTotals($invoice);
+        }
+
+        $order = $invoice->order ? Order::where('id', $invoice->order_id)->lockForUpdate()->first() : null;
+        if (!$order || in_array(strtolower(trim((string) $order->status)), ['batal', 'dibatalkan', 'ditolak'], true)) {
+            return;
+        }
+
+        $prevStatus = $order->status;
+
+        if ($wasApproved) {
+            $invoice->load('installments');
+            $dpInst = $invoice->installments->firstWhere('type', 'dp');
+            $dp2Inst = $invoice->installments->first(fn ($r) => str_starts_with(strtolower((string) $r->type), 'cicilan'));
+            $pelunasanInst = $invoice->installments->firstWhere('type', 'pelunasan');
+            $dpCleared = $dpInst ? ($dpInst->status === 'lunas' || (float) $dpInst->paid_amount > 0) : false;
+            $dp2Cleared = $dp2Inst ? ($dp2Inst->status === 'lunas' || (float) $dp2Inst->paid_amount > 0) : true;
+            $pelunasanCleared = $pelunasanInst ? $pelunasanInst->status === 'lunas' : false;
+            $hasShipping = (float) ($order->shipping_cost ?? 0) > 0;
+            $ongkirPaid = $hasShipping
+                ? (float) Payment::where('invoice_id', $invoice->id)
+                    ->whereNull('installment_id')
+                    ->where('status', 'disetujui')
+                    ->sum('amount')
+                : 0.0;
+            $ongkirCleared = !$hasShipping || $ongkirPaid >= (float) $order->shipping_cost;
+
+            if (!$dpCleared) {
+                $order->status = strtoupper(trim((string) $order->marketing_status)) === 'PENDING'
+                    ? 'Menunggu ACC Marketing'
+                    : 'Menunggu DP';
+                if (in_array($order->production_status, ['Produksi', 'Ready'], true)) {
+                    $order->production_status = 'Antrian';
+                }
+                $order->ready_at = null;
+            } elseif (!$dp2Cleared) {
+                if (
+                    in_array($order->status, ['Siap Kirim', 'Lunas', 'Lunas (Siap Kirim)', 'Dikirim', 'Selesai', 'Menunggu Pembayaran Ongkir', 'Menunggu Pelunasan', 'Menunggu Pelunasan + Ongkir'], true) ||
+                    $order->production_status === 'Ready' ||
+                    $order->ready_at
+                ) {
+                    $order->status = $hasShipping ? 'Menunggu Pelunasan + Ongkir' : 'Menunggu Pelunasan';
+                } else {
+                    $order->status = 'Produksi';
+                }
+            } elseif (!$pelunasanCleared) {
+                if (
+                    in_array($order->status, ['Siap Kirim', 'Lunas', 'Lunas (Siap Kirim)', 'Dikirim', 'Selesai', 'Menunggu Pembayaran Ongkir'], true) ||
+                    $order->production_status === 'Ready' ||
+                    $order->ready_at
+                ) {
+                    $order->status = $hasShipping ? 'Menunggu Pelunasan + Ongkir' : 'Menunggu Pelunasan';
+                }
+            } elseif ($hasShipping && !$ongkirCleared) {
+                if (in_array($order->status, ['Siap Kirim', 'Lunas', 'Lunas (Siap Kirim)', 'Dikirim', 'Selesai'], true)) {
+                    $order->status = 'Menunggu Pembayaran Ongkir';
+                }
+            }
+
+            if ($order->isDirty()) {
+                $order->save();
+            }
+        }
+
+        if ($recordOwnerRevert) {
+            $cleanReason = trim($revertReason) !== ''
+                ? trim($revertReason)
+                : 'Mutasi kas dihapus oleh Owner. Silakan upload ulang bukti transfer.';
+
+            OrderStatusHistory::create([
+                'order_id'   => $order->id,
+                'status'     => $order->status,
+                'note'       => "Mutasi kas [{$stageKey}] dihapus oleh Owner: {$cleanReason}",
+                'changed_by' => $actorId ?: null,
+                'created_at' => now(),
+            ]);
+
+            if ($order->user_id) {
+                $this->notify(
+                    (int) $order->user_id,
+                    "Pembayaran {$stageLabel} dikembalikan",
+                    "Mutasi kas {$stageLabel} pesanan {$order->order_number} dihapus ({$cleanReason}). Silakan upload ulang bukti transfer.",
+                    'warning'
+                );
+            }
+        } elseif ($wasApproved && $order->status !== $prevStatus) {
+            OrderStatusHistory::create([
+                'order_id'   => $order->id,
+                'status'     => $order->status,
+                'note'       => "Tagihan dikembalikan ke {$order->status} setelah penghapusan mutasi kas",
+                'changed_by' => $actorId ?: null,
+                'created_at' => now(),
+            ]);
+        }
+
+        $revertedOrderIds[$order->id] = true;
+    }
+
+    public function destroyPayment(Request $request, $id): JsonResponse
+    {
+        $actorId = (int) (auth('api')->id() ?? 0);
+        $reason = trim((string) ($request->input('reason') ?? $request->input('rejection_reason') ?? $request->input('note') ?? ''));
+
+        $result = DB::transaction(function () use ($id, $actorId, $reason) {
+            $payment = Payment::where('id', $id)->lockForUpdate()->first();
+            if (!$payment) {
+                return ['error' => ['Catatan mutasi kas pembayaran tidak ditemukan.', 404]];
+            }
+
+            $invoice = $payment->invoice_id ? Invoice::where('id', $payment->invoice_id)->with('order')->first() : null;
+            $order = $invoice?->order;
+            $ref = $invoice?->invoice_number ?: ($order?->order_number ?: 'PAY-' . $payment->id);
+            $revertedOrderIds = [];
+            $user = null;
+
+            $isDepositPayment = strtolower((string) $payment->method) === 'deposit'
+                || strtoupper((string) $payment->proof_url) === 'DEPOSIT';
+
+            if ($payment->status === 'disetujui' && $isDepositPayment && $order?->user_id && $invoice) {
+                $user = User::where('id', $order->user_id)->lockForUpdate()->first();
+                if ($user) {
+                    $user->deposit_balance = max(0, round((float) $user->deposit_balance + (float) $payment->amount, 2));
+                    $user->save();
+                }
+
+                $usedTx = DepositTransaction::where('user_id', $order->user_id)
+                    ->where('type', 'used')
+                    ->where('reference_type', 'invoice')
+                    ->where('reference_id', $invoice->id)
+                    ->whereBetween('amount', [(float) $payment->amount - 0.01, (float) $payment->amount + 0.01])
+                    ->orderByDesc('id')
+                    ->lockForUpdate()
+                    ->first();
+                if ($usedTx) {
+                    $usedTx->delete();
+                }
+            }
+
+            $this->revertApprovedPayment($payment, $actorId, $revertedOrderIds, $reason, true);
+
+            $revertedOrders = empty($revertedOrderIds)
+                ? []
+                : Order::active()
+                    ->whereIn('id', array_keys($revertedOrderIds))
+                    ->with(['user', 'address', 'items.variant.product.brand', 'items.variant.product.batch', 'items.address', 'invoice.installments', 'invoice.payments', 'statusHistories'])
+                    ->get()
+                    ->map(fn (Order $o) => $this->orderPayload($o))
+                    ->values()
+                    ->all();
+
+            return [
+                'ref'             => $ref,
+                'user_id'         => $user?->id ?? $order?->user_id,
+                'deposit_balance' => $user ? (float) $user->deposit_balance : null,
+                'reverted_orders' => $revertedOrders,
+            ];
+        });
+
+        if (isset($result['error'])) {
+            return response()->json(['success' => false, 'message' => $result['error'][0]], $result['error'][1]);
+        }
+
+        $this->logActivity('payment.delete', 'Buku Kas', "Catatan mutasi kas pembayaran {$result['ref']} dihapus oleh owner");
 
         return response()->json([
             'success' => true,
-            'message' => "Mutasi pembayaran {$ref} berhasil dihapus dari buku kas.",
+            'message' => "Mutasi pembayaran {$result['ref']} berhasil dihapus dan tagihan diperbarui.",
+            'data'    => $result,
         ]);
     }
 
     public function destroyDeposit($id): JsonResponse
     {
-        $dep = DepositTransaction::find($id);
-        if (!$dep) {
-            return response()->json(['success' => false, 'message' => 'Catatan mutasi deposit tidak ditemukan.'], 404);
+        $actorId = (int) (auth('api')->id() ?? 0);
+
+        $result = DB::transaction(function () use ($id, $actorId) {
+            $dep = DepositTransaction::where('id', $id)->lockForUpdate()->first();
+            if (!$dep) {
+                return ['error' => ['Catatan mutasi deposit tidak ditemukan.', 404]];
+            }
+
+            $ref = 'DEP-' . $dep->id;
+            $user = $dep->user_id ? User::where('id', $dep->user_id)->lockForUpdate()->first() : null;
+            $revertedOrderIds = [];
+            $revertedPaymentIds = [];
+
+            if ($dep->type === 'used') {
+                if ($dep->reference_type === 'invoice' && $dep->reference_id) {
+                    $matchingPayment = Payment::where('invoice_id', $dep->reference_id)
+                        ->where('status', 'disetujui')
+                        ->where(function ($q) {
+                            $q->where('method', 'deposit')
+                              ->orWhere('proof_url', 'DEPOSIT');
+                        })
+                        ->whereBetween('amount', [(float) $dep->amount - 0.01, (float) $dep->amount + 0.01])
+                        ->orderByDesc('id')
+                        ->lockForUpdate()
+                        ->first();
+                    if ($matchingPayment) {
+                        $revertedPaymentIds[] = $matchingPayment->id;
+                        $this->revertApprovedPayment($matchingPayment, $actorId, $revertedOrderIds);
+                    }
+                }
+                $usedAmount = (float) $dep->amount;
+                $dep->delete();
+
+                if ($user) {
+                    $user->deposit_balance = max(0, round((float) $user->deposit_balance + $usedAmount, 2));
+                    $user->save();
+                }
+            } else {
+                $wasApproved = $dep->status === 'disetujui';
+                $creditDelta = $wasApproved ? (float) $dep->amount : 0.0;
+                $dep->delete();
+
+                if ($user && abs($creditDelta) > 0.001) {
+                    $currentBalance = (float) $user->deposit_balance;
+
+                    if ($creditDelta > 0 && $currentBalance < $creditDelta) {
+                        $usedRows = DepositTransaction::where('user_id', $user->id)
+                            ->where('type', 'used')
+                            ->orderByDesc('id')
+                            ->lockForUpdate()
+                            ->get();
+
+                        foreach ($usedRows as $usedTx) {
+                            if ($currentBalance >= $creditDelta - 0.001) {
+                                break;
+                            }
+                            if ($usedTx->reference_type === 'invoice' && $usedTx->reference_id) {
+                                $matchingPayment = Payment::where('invoice_id', $usedTx->reference_id)
+                                    ->where('status', 'disetujui')
+                                    ->where(function ($q) {
+                                        $q->where('method', 'deposit')
+                                          ->orWhere('proof_url', 'DEPOSIT');
+                                    })
+                                    ->whereBetween('amount', [(float) $usedTx->amount - 0.01, (float) $usedTx->amount + 0.01])
+                                    ->orderByDesc('id')
+                                    ->lockForUpdate()
+                                    ->first()
+                                    ?? Payment::where('invoice_id', $usedTx->reference_id)
+                                        ->where('status', 'disetujui')
+                                        ->where(function ($q) {
+                                            $q->where('method', 'deposit')
+                                              ->orWhere('proof_url', 'DEPOSIT');
+                                        })
+                                        ->orderByDesc('id')
+                                        ->lockForUpdate()
+                                        ->first();
+
+                                if ($matchingPayment) {
+                                    $revertedPaymentIds[] = $matchingPayment->id;
+                                    $this->revertApprovedPayment($matchingPayment, $actorId, $revertedOrderIds);
+                                }
+                            }
+                            $currentBalance = round($currentBalance + (float) $usedTx->amount, 2);
+                            $usedTx->delete();
+                        }
+                    }
+
+                    $newBalance = max(0, round($currentBalance - $creditDelta, 2));
+                    $user->deposit_balance = $newBalance;
+                    $user->save();
+                }
+            }
+
+            $revertedOrders = empty($revertedOrderIds)
+                ? []
+                : Order::active()
+                    ->whereIn('id', array_keys($revertedOrderIds))
+                    ->with(['user', 'address', 'items.variant.product.brand', 'items.variant.product.batch', 'items.address', 'invoice.installments', 'invoice.payments'])
+                    ->get()
+                    ->map(fn (Order $o) => $this->orderPayload($o))
+                    ->values()
+                    ->all();
+
+            return [
+                'id'                   => (int) $id,
+                'ref'                  => $ref,
+                'user_id'              => $user?->id,
+                'deposit_balance'      => $user ? (float) $user->deposit_balance : null,
+                'reverted_payment_ids' => $revertedPaymentIds,
+                'reverted_orders'      => $revertedOrders,
+            ];
+        });
+
+        if (isset($result['error'])) {
+            return response()->json(['success' => false, 'message' => $result['error'][0]], $result['error'][1]);
         }
 
-        $ref = 'DEP-' . $dep->id;
-        $dep->delete();
-
-        $this->logActivity('deposit.delete', 'Buku Kas', "Catatan mutasi deposit {$ref} dihapus oleh owner");
+        $this->logActivity('deposit.delete', 'Buku Kas', "Catatan mutasi deposit {$result['ref']} dihapus oleh owner");
 
         return response()->json([
             'success' => true,
-            'message' => "Mutasi deposit {$ref} berhasil dihapus dari buku kas.",
+            'message' => "Mutasi deposit {$result['ref']} berhasil dihapus, saldo deposit dan tagihan terkait telah disinkronkan.",
+            'data'    => $result,
         ]);
     }
 
@@ -4000,7 +4961,11 @@ class ManagementController extends Controller
                     return (int) $newBrand->id;
                 }
                 if ($modelClass === Category::class) {
-                    $newCat = Category::create(['name' => $trimmedName]);
+                    $newCat = Category::create([
+                        'name' => $trimmedName,
+                        'slug' => $this->uniqueCategorySlug($trimmedName),
+                        'icon' => 'TagIcon',
+                    ]);
                     return (int) $newCat->id;
                 }
                 if ($modelClass === PoBatch::class) {
@@ -4029,7 +4994,11 @@ class ManagementController extends Controller
                     return (int) $newBrand->id;
                 }
                 if ($modelClass === Category::class) {
-                    $newCat = Category::create(['name' => $name]);
+                    $newCat = Category::create([
+                        'name' => $name,
+                        'slug' => $this->uniqueCategorySlug($name),
+                        'icon' => 'TagIcon',
+                    ]);
                     return (int) $newCat->id;
                 }
                 if ($modelClass === PoBatch::class) {
@@ -4048,6 +5017,25 @@ class ManagementController extends Controller
         }
 
         return $this->resolveMasterRef($modelClass, $name, $label);
+    }
+
+    /**
+     * Pastikan category_id dan category name selalu sinkron (jika keduanya dikirim dan tidak cocok,
+     * prioritaskan nama kategori terbaru yang dipilih pengguna).
+     */
+    private function resolveCategoryRef($id, $name): ?int
+    {
+        $cleanName = trim((string) ($name ?? ''));
+        $resolvedId = $this->resolveRef(Category::class, $id, $name, 'kategori');
+
+        if ($resolvedId !== null && $cleanName !== '') {
+            $found = Category::find($resolvedId);
+            if ($found && mb_strtolower(trim((string) $found->name)) !== mb_strtolower($cleanName)) {
+                return $this->resolveRef(Category::class, null, $cleanName, 'kategori');
+            }
+        }
+
+        return $resolvedId;
     }
 
     private function ensureUniqueVariantSku(string $sku, ?int $ignoreVariantId = null, array $usedInBatch = []): string
@@ -4253,6 +5241,8 @@ class ManagementController extends Controller
             'verified_at'    => optional($deposit->verified_at)->toIso8601String(),
             'balance_before' => (float) $deposit->balance_before,
             'balance_after'  => (float) $deposit->balance_after,
+            'reference_type' => $deposit->reference_type,
+            'reference_id'   => $deposit->reference_id,
             'description'    => $deposit->description,
             'created_at'     => optional($deposit->created_at)->toIso8601String(),
         ];

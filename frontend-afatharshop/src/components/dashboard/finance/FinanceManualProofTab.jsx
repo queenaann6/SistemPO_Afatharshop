@@ -258,7 +258,7 @@ export default function FinanceManualProofTab({
                       {row.invoice} · {row.mitra}
                     </p>
                     <p className="text-[10px] text-gray-400">
-                      {row.kind} · {rp(row.amount)}
+                      {row.kind} · <span className="whitespace-nowrap tabular-nums">{rp(row.amount)}</span>
                     </p>
                   </div>
                   <ProofThumb

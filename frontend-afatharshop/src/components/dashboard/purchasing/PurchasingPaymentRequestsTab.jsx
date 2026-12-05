@@ -94,9 +94,9 @@ export default function PurchasingPaymentRequestsTab({
               <th className={TH}>Referensi</th>
               <th className={`${TH} text-right`}>Nominal</th>
               <th className={TH}>Diajukan</th>
-              <th className={TH}>Progres</th>
-              <th className={TH}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Progres</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -111,10 +111,10 @@ export default function PurchasingPaymentRequestsTab({
                   <p className="text-[10px] text-gray-400 truncate">{r.note}</p>
                 </td>
                 <td className={TD}>{r.ref}</td>
-                <td className={`${TD} text-right font-bold text-gray-900`}>{rp(r.amount)}</td>
+                <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(r.amount)}</td>
                 <td className={TD}>{r.createdBy}</td>
-                <td className={TD}>
-                  <div className="flex items-center gap-1">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1">
                     {prSteps(r).map((s) => (
                       <span
                         key={s.label}
@@ -135,10 +135,10 @@ export default function PurchasingPaymentRequestsTab({
                     {r.bank} <span className="font-mono">· {r.accountNo}</span>
                   </p>
                 </td>
-                <td className={`${TD} whitespace-nowrap`}>
+                <td className={`${TD} text-center whitespace-nowrap`}>
                   <Badge tone={preqTone(r.status)}>{r.status}</Badge>
                 </td>
-                <td className={`${TD} text-right`}>
+                <td className={`${TD} text-center`}>
                   <Button
                     size="xs"
                     variant={r.status === PREQ.REVIEW_MKT ? 'primary' : 'outline'}

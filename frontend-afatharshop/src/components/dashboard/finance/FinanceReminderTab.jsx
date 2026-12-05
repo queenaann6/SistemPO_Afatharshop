@@ -125,7 +125,7 @@ export default function FinanceReminderTab({
                 <th className={TH}>Tutup PO</th>
                 <th className={`${TH} text-right`}>Varian</th>
                 <th className={`${TH} text-right`}>Sisa Kuota</th>
-                <th className={TH}>Status</th>
+                <th className={`${TH} text-center`}>Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -136,13 +136,13 @@ export default function FinanceReminderTab({
                   <tr key={p.id} className="hover:bg-gray-50/70">
                     <td className={TD}>
                       <p className="font-semibold text-gray-900">{p.title}</p>
-                      <p className="text-[10px] text-gray-400">{p.category}</p>
+                      <p className="text-[10px] text-gray-400">{p.category || 'Tanpa Kategori'}</p>
                     </td>
                     <td className={TD}>{p.brand}</td>
                     <td className={TD}>{fmtDate(p.closeDate)}</td>
-                    <td className={`${TD} text-right`}>{(p.variants || []).length}</td>
-                    <td className={`${TD} text-right`}>{Math.max(0, quota - used)}/{quota}</td>
-                    <td className={TD}>
+                    <td className={`${TD} text-right tabular-nums`}>{(p.variants || []).length}</td>
+                    <td className={`${TD} text-right tabular-nums`}>{Math.max(0, quota - used)}/{quota}</td>
+                    <td className={`${TD} text-center`}>
                       <Badge tone={p.daysLeft === 0 ? 'red' : 'amber'}>
                         {p.daysLeft === 0 ? 'Hari ini' : `Lewat ${Math.abs(p.daysLeft)} hari`}
                       </Badge>
@@ -172,8 +172,8 @@ export default function FinanceReminderTab({
               <th className={`${TH} text-right`}>Dibayar</th>
               <th className={`${TH} text-right`}>Sisa</th>
               <th className={TH}>Jatuh Tempo</th>
-              <th className={TH}>Keterlambatan</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Keterlambatan</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -183,7 +183,7 @@ export default function FinanceReminderTab({
                   <button
                     type="button"
                     onClick={() => setDetailInvoice(o.invoice)}
-                    className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                   >
                     {o.invoice}
                   </button>
@@ -193,19 +193,19 @@ export default function FinanceReminderTab({
                   <p className="font-semibold text-gray-900">{o.mitraName}</p>
                   <p className="text-[10px] text-gray-400">{o.level}</p>
                 </td>
-                <td className={`${TD} text-right`}>{rp(o.subtotal)}</td>
-                <td className={`${TD} text-right text-emerald-700`}>{rp(orderPaid(o))}</td>
-                <td className={`${TD} text-right font-bold text-rose-600`}>{rp(o.outstanding)}</td>
+                <td className={`${TD} text-right whitespace-nowrap tabular-nums`}>{rp(o.subtotal)}</td>
+                <td className={`${TD} text-right text-emerald-700 whitespace-nowrap tabular-nums`}>{rp(orderPaid(o))}</td>
+                <td className={`${TD} text-right font-bold text-rose-600 whitespace-nowrap tabular-nums`}>{rp(o.outstanding)}</td>
                 <td className={TD}>{fmtDate(o.due)}</td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   {o.late > 0 ? (
                     <Badge tone="red">Terlambat {o.late} hari</Badge>
                   ) : (
                     <Badge tone="gray">Belum jatuh tempo</Badge>
                   )}
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5">
                     <Button size="xs" variant="outline" icon="chat" onClick={() => openWA(o, 'ringkasan')}>
                       Reminder
                     </Button>

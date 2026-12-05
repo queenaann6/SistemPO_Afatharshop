@@ -1,5 +1,6 @@
 import React from 'react';
 import { XIcon, HeartIcon, ChevronRightIcon } from './Icons';
+import { formatRupiah } from '../utils/formatRupiah';
 
 export default function WishlistModal({
   isOpen,
@@ -10,16 +11,6 @@ export default function WishlistModal({
   onNavigateCatalog
 }) {
   if (!isOpen) return null;
-
-  const formatRupiah = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0
-    })
-      .format(val)
-      .replace('IDR', 'Rp');
-  };
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden animate-in fade-in duration-200">
@@ -89,15 +80,15 @@ export default function WishlistModal({
                     alt={item.title}
                     className="w-16 h-20 object-cover rounded-lg bg-stone-200 shrink-0"
                   />
-                  <div className="flex-1 flex flex-col justify-between text-xs">
+                  <div className="flex-1 min-w-0 flex flex-col justify-between text-xs">
                     <div>
                       <div className="flex justify-between items-start gap-1">
-                        <span className="text-[10px] font-bold text-stone-400 uppercase">
+                        <span className="text-[10px] font-bold text-stone-400 uppercase truncate">
                           {item.brand}
                         </span>
                         <button
                           onClick={() => onRemoveWishlist && onRemoveWishlist(item.id)}
-                          className="text-stone-400 hover:text-red-600 p-0.5 cursor-pointer"
+                          className="text-stone-400 hover:text-red-600 p-0.5 cursor-pointer shrink-0"
                           title="Hapus dari Wishlist"
                         >
                           <XIcon className="w-3.5 h-3.5" />
@@ -106,7 +97,7 @@ export default function WishlistModal({
                       <h4 className="font-semibold text-stone-900 line-clamp-1 mt-0.5">
                         {item.title}
                       </h4>
-                      <p className="text-xs font-bold text-[#6B1416] mt-1">
+                      <p className="text-xs font-bold text-[#6B1416] mt-1 whitespace-nowrap tabular-nums">
                         {formatRupiah(item.price)}
                       </p>
                     </div>

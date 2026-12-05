@@ -88,7 +88,7 @@ export default function OwnerApprovalTab({
               <th className={`${TH} text-right`}>Nominal</th>
               <th className={TH}>Review Purchasing</th>
               <th className={TH}>Rekening Tujuan</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -98,7 +98,7 @@ export default function OwnerApprovalTab({
                   <button
                     type="button"
                     onClick={() => setPrDetailId(r.id)}
-                    className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                   >
                     {r.code}
                   </button>
@@ -113,7 +113,7 @@ export default function OwnerApprovalTab({
                   </p>
                 </td>
                 <td className={`${TD} text-right`}>
-                  <p className="font-bold text-gray-900">{rp(r.amount)}</p>
+                  <p className="font-bold text-gray-900 whitespace-nowrap tabular-nums">{rp(r.amount)}</p>
                   <Badge tone={preqTone(r.status)}>{r.status}</Badge>
                 </td>
                 <td className={TD}>
@@ -137,8 +137,8 @@ export default function OwnerApprovalTab({
                     {r.accountNo} · {r.holder}
                   </p>
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
                     <Button size="xs" variant="outline" onClick={() => setPrDetailId(r.id)}>
                       Detail
                     </Button>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatRupiah } from '../utils/formatRupiah';
 
 const INDO_MONTH_NAMES = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -25,15 +26,6 @@ export default function ProductCard({
   isWishlisted = false,
   onToggleWishlist
 }) {
-  const formatRupiah = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0
-    }).format(val).replace('IDR', 'Rp');
-  };
-
   const overlay = cleanOverlayText(product.overlayText);
   const isClosed = product.status === 'closed_po' || product.status === 'closed' || product.isClosedPO === true;
 
@@ -129,7 +121,7 @@ export default function ProductCard({
 
         {/* Pricing */}
         <div className="mt-2.5 pt-2 border-t border-stone-100 flex items-baseline gap-1.5 flex-wrap">
-          <span className="text-red-600 font-bold text-xs sm:text-sm">
+          <span className="text-red-600 font-bold text-xs sm:text-sm whitespace-nowrap tabular-nums">
             {formatRupiah(product.price)}
           </span>
           {(() => {
@@ -138,7 +130,7 @@ export default function ProductCard({
               : (product.sellingPrice && product.sellingPrice > product.price ? product.sellingPrice : null);
             if (!strikethroughPrice) return null;
             return (
-              <span className="text-stone-400 line-through text-[10px] sm:text-[11px]">
+              <span className="text-stone-400 line-through text-[10px] sm:text-[11px] whitespace-nowrap tabular-nums">
                 {formatRupiah(strikethroughPrice)}
               </span>
             );

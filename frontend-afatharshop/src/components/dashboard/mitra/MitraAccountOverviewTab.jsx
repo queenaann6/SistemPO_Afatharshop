@@ -94,11 +94,11 @@ export default function MitraAccountOverviewTab({ currentUser, onSelectTab }) {
 
           <div className="bg-white/10 backdrop-blur-xs rounded-2xl p-4 border border-white/15 space-y-2 min-w-[220px]">
             <p className="text-[11px] text-rose-200 font-medium">Batas Plafon Kuota Pre-Order</p>
-            <p className="text-xl font-bold text-white font-mono">Rp 50.000.000</p>
+            <p className="text-xl font-bold text-white font-mono whitespace-nowrap tabular-nums">Rp 50.000.000</p>
             <div className="w-full bg-white/20 h-1.5 rounded-full overflow-hidden">
               <div className="bg-amber-400 h-full rounded-full" style={{ width: '12%' }} />
             </div>
-            <p className="text-[10px] text-rose-100">Sisa Plafon Aktif: Rp 46.600.855</p>
+            <p className="text-[10px] text-rose-100 whitespace-nowrap tabular-nums">Sisa Plafon Aktif: Rp 46.600.855</p>
           </div>
         </div>
       </div>
@@ -106,13 +106,13 @@ export default function MitraAccountOverviewTab({ currentUser, onSelectTab }) {
       {/* 3. Financial & Quota Overview Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Saldo Deposit */}
-        <div className="bg-white rounded-3xl p-5 border border-stone-200/80 shadow-xs flex flex-col justify-between space-y-3">
+        <div className="bg-white rounded-3xl p-5 border border-stone-200/80 shadow-xs flex flex-col justify-between space-y-3 min-w-0">
           <div>
             <div className="flex items-center justify-between">
               <p className="text-xs font-semibold text-stone-500">Saldo Deposit</p>
               <WalletIcon className="w-4 h-4 text-emerald-600" />
             </div>
-            <h4 className="text-2xl font-bold text-emerald-600 mt-1">
+            <h4 className="text-2xl font-bold text-emerald-600 mt-1 whitespace-nowrap tabular-nums">
               {currentUser?.balance || 'Rp 0'}
             </h4>
             <p className="text-[11px] text-stone-400 mt-0.5">Siap potong DP otomatis</p>
@@ -126,13 +126,13 @@ export default function MitraAccountOverviewTab({ currentUser, onSelectTab }) {
         </div>
 
         {/* Card 2: Total Tagihan PO */}
-        <div className="bg-white rounded-3xl p-5 border border-stone-200/80 shadow-xs flex flex-col justify-between space-y-3">
+        <div className="bg-white rounded-3xl p-5 border border-stone-200/80 shadow-xs flex flex-col justify-between space-y-3 min-w-0">
           <div>
             <div className="flex items-center justify-between">
               <p className="text-xs font-semibold text-stone-500">Total Tagihan Berjalan</p>
               <DocumentTextIcon className="w-4 h-4 text-rose-600" />
             </div>
-            <h4 className="text-2xl font-bold text-stone-900 mt-1">
+            <h4 className="text-2xl font-bold text-stone-900 mt-1 whitespace-nowrap tabular-nums">
               {currentUser?.totalBill || 'Rp 0'}
             </h4>
             <p className="text-[11px] text-stone-400 mt-0.5">Termin DP & Pelunasan</p>

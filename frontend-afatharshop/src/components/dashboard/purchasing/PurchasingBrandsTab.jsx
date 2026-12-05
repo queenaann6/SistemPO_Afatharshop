@@ -79,7 +79,7 @@ export default function PurchasingBrandsTab({
               <Icon name="wallet" className="w-4 h-4" />
             </span>
           </div>
-          <div className="text-xl font-bold text-stone-900">
+          <div className="text-xl font-bold text-stone-900 whitespace-nowrap tabular-nums">
             {rp(sumBy(productSummary, (p) => p.omzet))}
           </div>
           <p className="text-[11px] text-emerald-600 font-medium">Akumulasi penjualan PO</p>
@@ -196,7 +196,7 @@ export default function PurchasingBrandsTab({
               <th className={`${TH} text-center`}>Fee Reseller</th>
               <th className={`${TH} text-center`}>Produk PO</th>
               <th className={`${TH} text-right`}>Total Omzet</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
@@ -214,7 +214,7 @@ export default function PurchasingBrandsTab({
 
               return (
                 <tr key={b.id} className="hover:bg-stone-50/60 transition">
-                  <td className={`${TD} text-center text-stone-400 font-mono text-[11px] font-semibold`}>
+                  <td className={`${TD} text-center text-stone-400 font-mono text-[11px] font-semibold tabular-nums`}>
                     {index + 1}
                   </td>
                   <td className={TD}>
@@ -222,7 +222,7 @@ export default function PurchasingBrandsTab({
                       <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-100 to-amber-100 border border-orange-200 flex items-center justify-center font-bold text-xs text-[#6B1416] shrink-0 shadow-2xs">
                         {brandInitials}
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <p className="font-bold text-stone-900 text-xs sm:text-sm">{b.name}</p>
                         <p className="text-[11px] text-stone-500 flex items-center gap-1 mt-0.5">
                           <Icon name="truck" className="w-3 h-3 text-stone-400 shrink-0" />
@@ -238,46 +238,46 @@ export default function PurchasingBrandsTab({
                     </span>
                   </td>
                   <td className={`${TD} text-center`}>
-                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-stone-100 text-stone-700 border border-stone-200/80">
+                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-stone-100 text-stone-700 border border-stone-200/80 whitespace-nowrap tabular-nums">
                       {brandDiscountTypeFor(b) === 'nominal'
                         ? rp(brandDiscountValueFor(b))
                         : `${brandDiscountValueFor(b)}%`}
                     </span>
                   </td>
                   <td className={`${TD} text-center`}>
-                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-indigo-50 text-indigo-700 border border-indigo-200/80">
+                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-indigo-50 text-indigo-700 border border-indigo-200/80 whitespace-nowrap tabular-nums">
                       {feeTypeFor(b) === 'nominal' ? rp(b.discountDBAll) : `${num(b.discountDBAll)}%`}
                     </span>
                   </td>
                   <td className={`${TD} text-center`}>
-                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-sky-50 text-sky-700 border border-sky-200/80">
+                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-sky-50 text-sky-700 border border-sky-200/80 whitespace-nowrap tabular-nums">
                       {feeTypeFor(b) === 'nominal' ? rp(b.discountSubDB) : `${num(b.discountSubDB)}%`}
                     </span>
                   </td>
                   <td className={`${TD} text-center`}>
-                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-emerald-50 text-emerald-700 border border-emerald-200/80 whitespace-nowrap tabular-nums">
                       {feeTypeFor(b) === 'nominal' ? rp(b.discountAgen) : `${num(b.discountAgen)}%`}
                     </span>
                   </td>
                   <td className={`${TD} text-center`}>
-                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-amber-50 text-amber-700 border border-amber-200/80">
+                    <span className="inline-block px-2 py-0.5 rounded-md font-bold text-xs bg-amber-50 text-amber-700 border border-amber-200/80 whitespace-nowrap tabular-nums">
                       {feeTypeFor(b) === 'nominal' ? rp(b.discountReseller) : `${num(b.discountReseller)}%`}
                     </span>
                   </td>
                   <td className={`${TD} text-center`}>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-stone-100 text-stone-700 border border-stone-200/70">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-stone-100 text-stone-700 border border-stone-200/70 whitespace-nowrap tabular-nums">
                       <Icon name="box" className="w-3 h-3 text-stone-500" />
                       <span>{brandProducts.length > 0 ? brandProducts.length : (b.products_count || 0)} Produk</span>
                     </span>
                   </td>
                   <td className={`${TD} text-right`}>
-                    <p className="font-bold text-stone-900 text-xs sm:text-sm">
+                    <p className="font-bold text-stone-900 text-xs sm:text-sm whitespace-nowrap tabular-nums">
                       {rp(brandOmzet)}
                     </p>
                     <p className="text-[10px] text-emerald-600 font-medium">Omzet PO</p>
                   </td>
-                  <td className={`${TD} text-right`}>
-                    <div className="flex items-center justify-end gap-1.5">
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setBrandModal({ mode: 'edit', id: b.id, form: brandFormFrom(b) })}

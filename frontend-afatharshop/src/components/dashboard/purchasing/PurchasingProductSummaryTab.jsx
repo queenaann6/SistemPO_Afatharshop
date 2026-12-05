@@ -151,7 +151,7 @@ export default function PurchasingProductSummaryTab({
           <thead className="bg-gray-50 border-b border-gray-100">
             <tr>
               <th className={TH}>Produk</th>
-              <th className={TH}>Brand</th>
+              <th className={`${TH} text-center`}>Brand</th>
               <th className={`${TH} text-right`}>Harga</th>
               <th className={`${TH} text-right`}>Invoice</th>
               <th className={`${TH} text-right`}>Terpesan</th>
@@ -159,17 +159,25 @@ export default function PurchasingProductSummaryTab({
               <th className={`${TH} text-right`}>Omzet</th>
               <th className={`${TH} text-right`}>Dibayar</th>
               <th className={`${TH} text-right`}>Piutang</th>
-              <th className={TH}>Varian</th>
+              <th className={`${TH} text-center`}>Varian</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {productFiltered.map((p) => {
               const orderedVariantCount = (p.variants || []).filter((v) => num(v.used) > 0).length;
+              const rawPrice = priceRangeOf(p);
+              const priceLabel = typeof rawPrice === 'string' ? rawPrice : (rawPrice?.label || rp(num(p.price)));
               return (
                 <tr key={p.id} className="hover:bg-gray-50/70">
                   <td className={TD}>
                     <div className="flex items-center gap-2.5">
-                      <img src={p.image} alt="" className="w-9 h-9 rounded-lg object-cover shrink-0 bg-gray-100" />
+                      {p.image ? (
+                        <img src={p.image} alt="" className="w-9 h-9 rounded-lg object-cover shrink-0 bg-gray-100" />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-gray-100 shrink-0 flex items-center justify-center text-gray-400 text-[10px]">
+                          PO
+                        </div>
+                      )}
                       <div>
                         <p className="font-semibold text-gray-900">{p.title}</p>
                         <p className="text-[10px] text-gray-400">
@@ -178,31 +186,31 @@ export default function PurchasingProductSummaryTab({
                       </div>
                     </div>
                   </td>
-                  <td className={TD}>
+                  <td className={`${TD} text-center`}>
                     <Badge tone="amber">{p.brand}</Badge>
                   </td>
-                  <td className={`${TD} text-right font-semibold text-gray-900`}>{priceRangeOf(p)}</td>
-                  <td className={`${TD} text-right`}>{p.invoiceCount}</td>
-                  <td className={`${TD} text-right font-semibold text-amber-700`}>{p.used} pcs</td>
-                  <td className={`${TD} text-right`}>
+                  <td className={`${TD} text-right font-semibold text-gray-900 whitespace-nowrap tabular-nums`}>{priceLabel}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{p.invoiceCount}</td>
+                  <td className={`${TD} text-right font-semibold text-amber-700 whitespace-nowrap tabular-nums`}>{p.used} pcs</td>
+                  <td className={`${TD} text-right tabular-nums`}>
                     <Badge tone={p.remaining === 0 ? 'red' : p.remaining < 10 ? 'amber' : 'emerald'}>
                       {p.remaining} pcs
                     </Badge>
                   </td>
-                  <td className={`${TD} text-right font-bold text-gray-900`}>{rp(p.omzet)}</td>
-                  <td className={`${TD} text-right font-semibold text-emerald-700`}>{rp(p.paid)}</td>
-                  <td className={`${TD} text-right font-semibold ${num(p.piutang) > 0 ? 'text-rose-600' : 'text-gray-400'}`}>
+                  <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(p.omzet)}</td>
+                  <td className={`${TD} text-right font-semibold text-emerald-700 whitespace-nowrap tabular-nums`}>{rp(p.paid)}</td>
+                  <td className={`${TD} text-right font-semibold whitespace-nowrap tabular-nums ${num(p.piutang) > 0 ? 'text-rose-600' : 'text-gray-400'}`}>
                     {rp(p.piutang)}
                   </td>
-                  <td className={TD}>
+                  <td className={`${TD} text-center`}>
                     <button
                       type="button"
                       onClick={() => openVariantModal(p)}
-                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1 rounded-lg cursor-pointer transition"
+                      className="inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1 rounded-lg cursor-pointer transition whitespace-nowrap"
                     >
-                      <span>{p.variants.length} varian</span>
+                      <span>{(p.variants || []).length} varian</span>
                       {orderedVariantCount > 0 && (
-                        <span className="text-[10px] bg-amber-600 text-white px-1.5 py-0.2 rounded-full">
+                        <span className="text-[10px] bg-amber-600 text-white px-1.5 py-0.5 rounded-full">
                           {orderedVariantCount} aktif
                         </span>
                       )}
@@ -226,7 +234,7 @@ export default function PurchasingProductSummaryTab({
       {selectedProduct && (
         <Modal
           title={`Detail Varian · ${selectedProduct.title}`}
-          subtitle={`${selectedProduct.brand} · ${selectedProduct.variants.length} total varian · ${selectedProduct.used}/${selectedProduct.quota} pcs terpesan`}
+          subtitle={`${selectedProduct.brand} · ${(selectedProduct.variants || []).length} total varian · ${selectedProduct.used}/${selectedProduct.quota} pcs terpesan`}
           size="xl"
           onClose={closeVariantModal}
           footer={
@@ -240,19 +248,19 @@ export default function PurchasingProductSummaryTab({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="bg-gray-50 border border-gray-200 rounded-xl p-2.5">
                 <p className="text-[10px] font-semibold text-gray-500 uppercase">Total Pesanan</p>
-                <p className="text-sm font-bold text-gray-900 mt-0.5">{selectedProduct.used} / {selectedProduct.quota} pcs</p>
+                <p className="text-sm font-bold text-gray-900 mt-0.5 whitespace-nowrap tabular-nums">{selectedProduct.used} / {selectedProduct.quota} pcs</p>
               </div>
               <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
                 <p className="text-[10px] font-semibold text-emerald-700 uppercase">Omzet</p>
-                <p className="text-sm font-bold text-emerald-900 mt-0.5">{rp(selectedProduct.omzet)}</p>
+                <p className="text-sm font-bold text-emerald-900 mt-0.5 whitespace-nowrap tabular-nums">{rp(selectedProduct.omzet)}</p>
               </div>
               <div className="bg-sky-50 border border-sky-200 rounded-xl p-2.5">
                 <p className="text-[10px] font-semibold text-sky-700 uppercase">Sudah Dibayar</p>
-                <p className="text-sm font-bold text-sky-900 mt-0.5">{rp(selectedProduct.paid)}</p>
+                <p className="text-sm font-bold text-sky-900 mt-0.5 whitespace-nowrap tabular-nums">{rp(selectedProduct.paid)}</p>
               </div>
               <div className="bg-rose-50 border border-rose-200 rounded-xl p-2.5">
                 <p className="text-[10px] font-semibold text-rose-700 uppercase">Piutang</p>
-                <p className="text-sm font-bold text-rose-900 mt-0.5">{rp(selectedProduct.piutang)}</p>
+                <p className="text-sm font-bold text-rose-900 mt-0.5 whitespace-nowrap tabular-nums">{rp(selectedProduct.piutang)}</p>
               </div>
             </div>
 
@@ -303,13 +311,13 @@ export default function PurchasingProductSummaryTab({
               </p>
             )}
 
-            <div className="border border-gray-200 rounded-xl overflow-hidden max-h-[50vh] overflow-y-auto">
+            <div className="border border-gray-200 rounded-xl overflow-hidden max-h-[50vh] overflow-y-auto overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10">
                   <tr>
                     <th className={TH}>Model</th>
                     <th className={TH}>Warna</th>
-                    <th className={TH}>Size</th>
+                    <th className={`${TH} text-center`}>Size</th>
                     <th className={TH}>SKU</th>
                     <th className={`${TH} text-right`}>Kuota</th>
                     <th className={`${TH} text-right`}>Dipesan (Qty)</th>
@@ -328,15 +336,15 @@ export default function PurchasingProductSummaryTab({
                       >
                         <td className={`${TD} font-medium text-gray-800`}>{v.model || 'Standard'}</td>
                         <td className={`${TD} font-semibold text-gray-900`}>{v.color || '-'}</td>
-                        <td className={TD}>
+                        <td className={`${TD} text-center`}>
                           <Badge tone="gray">{v.size || 'ALL'}</Badge>
                         </td>
                         <td className={`${TD} font-mono text-[10px] text-gray-500`}>{v.sku || '-'}</td>
-                        <td className={`${TD} text-right`}>{num(v.quota)}</td>
-                        <td className={`${TD} text-right font-bold ${isEmpty ? 'text-gray-400' : 'text-amber-700'}`}>
+                        <td className={`${TD} text-right tabular-nums`}>{num(v.quota)}</td>
+                        <td className={`${TD} text-right font-bold tabular-nums whitespace-nowrap ${isEmpty ? 'text-gray-400' : 'text-amber-700'}`}>
                           {num(v.used)} pcs
                         </td>
-                        <td className={`${TD} text-right`}>
+                        <td className={`${TD} text-right tabular-nums`}>
                           <Badge tone={rem === 0 ? 'red' : rem <= 5 ? 'amber' : 'emerald'}>
                             {rem} pcs
                           </Badge>

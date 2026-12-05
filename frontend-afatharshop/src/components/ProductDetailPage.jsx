@@ -7,6 +7,7 @@ import {
 } from './Icons';
 import { brandDiscountNominalFor, feeNominalFor, num } from './dashboard/poCore';
 import { dpPercentFor } from '../utils/terminScheme';
+import { formatRupiah } from '../utils/formatRupiah';
 
 const normVal = (val) => String(val ?? '').trim().toLowerCase();
 
@@ -220,17 +221,6 @@ export default function ProductDetailPage({
     product.status === 'closed' ||
     product.isClosedPO === true;
 
-  // Formatting helpers
-  const formatRupiah = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0
-    })
-      .format(val)
-      .replace('IDR', 'Rp');
-  };
-
   // Variant (warna/model/size) dapat membawa harga & harga tambahan sendiri dari katalog
   const activeModelObj = modelOptions.find((m) => normVal(m.name) === normVal(selectedModel));
   const activeVariant = activeVariants.find(
@@ -357,7 +347,7 @@ export default function ProductDetailPage({
           </button>
           <ChevronRightIcon className="w-3 h-3 text-stone-400" />
           <span className="hover:text-[#6B1416] cursor-pointer">
-            {product.category || 'Koleksi Sarimbit'}
+            {product.category || 'Katalog Produk'}
           </span>
           <ChevronRightIcon className="w-3 h-3 text-stone-400" />
           <span className="text-stone-800 font-bold uppercase truncate max-w-xs">
@@ -455,7 +445,7 @@ export default function ProductDetailPage({
                   <div>
                     <div className="flex items-center gap-1.5">
                       <h4 className="font-bold text-xs text-stone-900">{store.name || 'Afatharshop'}</h4>
-                      <span className="bg-emerald-100 text-emerald-800 text-[9px] font-bold px-1.5 py-0.2 rounded">
+                      <span className="bg-emerald-100 text-emerald-800 text-[9px] font-bold px-1.5 py-0.5 rounded">
                         Distributor Resmi
                       </span>
                     </div>
@@ -494,11 +484,11 @@ export default function ProductDetailPage({
               {/* Pricing Box: harga mengikuti model/warna/ukuran & qty terpilih */}
               <div className="space-y-1.5">
                 <div className="flex items-baseline gap-2.5 flex-wrap">
-                  <span className="text-2xl sm:text-3xl font-bold text-red-600">{formatRupiah(netPrice)}</span>
+                  <span className="text-2xl sm:text-3xl font-bold text-red-600 whitespace-nowrap tabular-nums">{formatRupiah(netPrice)}</span>
                   
                   {/* Harga di coret seharusnya harga jual perproduk yang dipilih */}
                   {num(sellingPrice) > netPrice && (
-                    <span className="text-sm text-stone-400 line-through">
+                    <span className="text-sm text-stone-400 line-through whitespace-nowrap tabular-nums">
                       {formatRupiah(sellingPrice)}
                     </span>
                   )}
@@ -511,7 +501,7 @@ export default function ProductDetailPage({
                   )}
 
                   {currentAddon > 0 && (
-                    <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">
+                    <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 whitespace-nowrap tabular-nums">
                       + Tambahan {formatRupiah(currentAddon)} / pcs
                     </span>
                   )}
@@ -523,7 +513,7 @@ export default function ProductDetailPage({
                     <>
                       {' · '}
                       {qty} pcs ={' '}
-                      <strong className="text-stone-800">
+                      <strong className="text-stone-800 whitespace-nowrap tabular-nums">
                         {formatRupiah((netPrice + currentAddon) * qty)}
                       </strong>
                     </>

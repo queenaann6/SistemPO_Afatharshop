@@ -11,6 +11,7 @@ import {
 import AddressFormModal from './AddressFormModal';
 import { getStoredAddresses, pushAddressBookItem, saveStoredAddresses, syncAddressBookFromApi } from './dashboard/mitra/mitraAddressBook';
 import { dpPercentFor } from '../utils/terminScheme';
+import { formatRupiah } from '../utils/formatRupiah';
 import { dbId } from '../services/adapters';
 import { tokenStore } from '../services/api';
 
@@ -58,7 +59,7 @@ export default function CheckoutPage({
     {};
 
   // Options & Forms States
-  const [notes, setNotes] = useState('');
+  const [aturSebelumKirim, setAturSebelumKirim] = useState(false);
   const [selectedCourier, setSelectedCourier] = useState('');
   const [formError, setFormError] = useState('');
 
@@ -94,16 +95,6 @@ export default function CheckoutPage({
   const platformFee = 0;
   const shippingFee = 0; // Pre-Order: shipping calculated before dispatch
   const grandTotal = totalItemsPrice + platformFee + shippingFee;
-
-  const formatRupiah = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0
-    })
-      .format(val)
-      .replace('IDR', 'Rp');
-  };
 
   // Open Add Address Modal
   const handleOpenAddAddress = () => {
@@ -179,7 +170,7 @@ export default function CheckoutPage({
   // Confirm and Create Order
   const handleConfirmOrder = async () => {
     if (!items || items.length === 0) return;
-    if (!activeAddress?.name || !activeAddress?.address) {
+    if (!aturSebelumKirim && (!activeAddress?.name || !activeAddress?.address)) {
       setFormError('Alamat pengiriman belum lengkap. Tambahkan alamat terlebih dahulu.');
       return;
     }
@@ -187,8 +178,8 @@ export default function CheckoutPage({
     setIsSummaryModalOpen(false);
 
     // Ensure locally-created address gets persisted to backend so address_id is valid (avoids HTTP 422)
-    let resolvedAddress = activeAddress;
-    if (!resolvedAddress.backendId && tokenStore.get()) {
+    let resolvedAddress = aturSebelumKirim ? {} : activeAddress;
+    if (!aturSebelumKirim && !resolvedAddress.backendId && tokenStore.get()) {
       try {
         const syncedBook = await pushAddressBookItem(resolvedAddress);
         if (Array.isArray(syncedBook) && syncedBook.length) {
@@ -249,19 +240,20 @@ export default function CheckoutPage({
       feeMitraNominal,
       brandDiscountNominal,
       feeCompanyNominal,
-      recipientName: resolvedAddress.name,
-      recipientPhone: resolvedAddress.phoneDisplay || `(+62) ${resolvedAddress.phone}`,
-      recipientAddress: resolvedAddress.address,
-      recipientCity: resolvedAddress.city || '',
-      addressId: resolvedAddress.backendId || null,
-      courier: selectedCourier || 'Ditentukan Sebelum Pengiriman',
-      aturSebelumKirim: false,
+      recipientName: aturSebelumKirim ? '' : resolvedAddress.name,
+      recipientPhone: aturSebelumKirim ? '' : (resolvedAddress.phoneDisplay || `(+62) ${resolvedAddress.phone}`),
+      recipientAddress: aturSebelumKirim ? '' : resolvedAddress.address,
+      recipientCity: aturSebelumKirim ? '' : (resolvedAddress.city || ''),
+      addressId: aturSebelumKirim ? null : (resolvedAddress.backendId || null),
+      courier: aturSebelumKirim
+        ? 'Ditentukan Sebelum Pengiriman'
+        : (selectedCourier || 'Ditentukan Sebelum Pengiriman'),
+      aturSebelumKirim,
       shippingCost: 0,
       shippingFee: 0,
       ongkir: 0,
-      notes,
-      isDropshipActive,
-      dropshipInfo,
+      isDropshipActive: aturSebelumKirim ? false : isDropshipActive,
+      dropshipInfo: aturSebelumKirim ? { senderName: '', senderPhone: '' } : dropshipInfo,
       items: items.map((it, idx) => {
         const qtyItem = Number(it.qty) || 1;
         const priceItem = Number(it.price) || 0;
@@ -426,13 +418,46 @@ export default function CheckoutPage({
                 <h2 className="text-sm font-bold text-stone-900">Alamat Pengiriman</h2>
               </div>
 
+              {/* Checkbox: Atur Sebelum Pengiriman */}
+              <label
+                className={`flex items-start gap-3 p-3.5 rounded-xl border transition cursor-pointer ${
+                  aturSebelumKirim
+                    ? 'bg-amber-50/70 border-amber-300'
+                    : 'bg-stone-50/60 border-stone-200 hover:border-stone-300'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={aturSebelumKirim}
+                  onChange={(e) => {
+                    setFormError('');
+                    setAturSebelumKirim(e.target.checked);
+                  }}
+                  className="mt-0.5 w-4 h-4 rounded border-stone-300 text-stone-900 focus:ring-stone-800 cursor-pointer shrink-0"
+                />
+                <div className="space-y-0.5 text-left">
+                  <span className="block text-xs font-bold text-stone-900">
+                    Atur Sebelum Pengiriman
+                  </span>
+                  <span className="block text-[11px] text-stone-500 leading-relaxed italic">
+                    Centang jika alamat &amp; ongkos kirim ingin diatur nanti sebelum barang dikirim. Ongkir tidak dihitung sekarang (ditagih menyusul).
+                  </span>
+                </div>
+              </label>
+
               {/* Active Address Display */}
               <div
                 onClick={() => {
+                  if (aturSebelumKirim) return;
                   setFormError('');
                   setIsSelectAddressOpen(true);
                 }}
-                className="group p-3 rounded-lg border border-transparent transition flex items-start justify-between gap-3 hover:border-stone-200 hover:bg-stone-50/60 cursor-pointer"
+                aria-disabled={aturSebelumKirim}
+                className={`group p-3 rounded-lg border transition flex items-start justify-between gap-3 ${
+                  aturSebelumKirim
+                    ? 'border-stone-200 bg-stone-100/70 opacity-50 pointer-events-none select-none cursor-not-allowed'
+                    : 'border-transparent hover:border-stone-200 hover:bg-stone-50/60 cursor-pointer'
+                }`}
               >
                 <div className="space-y-1.5 text-xs">
                   <div className="flex items-center gap-2">
@@ -460,14 +485,20 @@ export default function CheckoutPage({
 
               {/* Dropship Notice if Active */}
               {isDropshipActive && dropshipInfo.senderName && (
-                <div className="bg-purple-50 border border-purple-200 rounded-lg p-2.5 text-xs text-purple-900 flex items-center justify-between">
+                <div
+                  className={`bg-purple-50 border border-purple-200 rounded-lg p-2.5 text-xs text-purple-900 flex items-center justify-between transition ${
+                    aturSebelumKirim ? 'opacity-50 pointer-events-none select-none' : ''
+                  }`}
+                >
                   <div>
                     <span className="font-bold">Pengirim Dropship:</span>{' '}
                     {dropshipInfo.senderName} ({dropshipInfo.senderPhone})
                   </div>
                   <button
+                    type="button"
+                    disabled={aturSebelumKirim}
                     onClick={handleOpenDropshipModal}
-                    className="text-[11px] font-bold underline hover:text-purple-950 cursor-pointer"
+                    className="text-[11px] font-bold underline hover:text-purple-950 cursor-pointer disabled:cursor-not-allowed"
                   >
                     Ubah
                   </button>
@@ -479,8 +510,13 @@ export default function CheckoutPage({
                 <div>
                   <button
                     type="button"
+                    disabled={aturSebelumKirim}
                     onClick={handleOpenDropshipModal}
-                    className="bg-[#1c1917] hover:bg-black text-white text-xs font-semibold px-4 py-2 rounded-lg transition cursor-pointer shadow-xs"
+                    className={`text-xs font-semibold px-4 py-2 rounded-lg transition shadow-xs ${
+                      aturSebelumKirim
+                        ? 'bg-stone-300 text-stone-500 opacity-60 cursor-not-allowed'
+                        : 'bg-[#1c1917] hover:bg-black text-white cursor-pointer'
+                    }`}
                   >
                     {isDropshipActive
                       ? '✓ Edit Informasi Pengirim (Dropship)'
@@ -490,11 +526,17 @@ export default function CheckoutPage({
 
                 <button
                   type="button"
+                  disabled={aturSebelumKirim}
                   onClick={() => {
+                    if (aturSebelumKirim) return;
                     setFormError('');
                     setIsSelectAddressOpen(true);
                   }}
-                  className="w-full py-2.5 px-4 rounded-lg border border-stone-300 text-xs font-semibold text-stone-700 transition text-center hover:bg-stone-50 cursor-pointer"
+                  className={`w-full py-2.5 px-4 rounded-lg border text-xs font-semibold transition text-center ${
+                    aturSebelumKirim
+                      ? 'border-stone-200 bg-stone-100 text-stone-400 opacity-60 cursor-not-allowed'
+                      : 'border-stone-300 text-stone-700 hover:bg-stone-50 cursor-pointer'
+                  }`}
                 >
                   + Ubah Alamat Pengiriman
                 </button>
@@ -505,13 +547,20 @@ export default function CheckoutPage({
                       Ekspedisi (opsional)
                     </p>
                     <p className="text-xs font-semibold text-stone-900 truncate">
-                      {selectedCourier || 'Diinput admin saat ongkir'}
+                      {aturSebelumKirim
+                        ? 'Diatur sebelum pengiriman'
+                        : (selectedCourier || 'Diinput admin saat ongkir')}
                     </p>
                   </div>
                   <button
                     type="button"
+                    disabled={aturSebelumKirim}
                     onClick={() => setIsCourierModalOpen(true)}
-                    className="shrink-0 px-3 py-1.5 rounded-lg border border-stone-800 text-[11px] font-bold text-stone-900 hover:bg-stone-50 transition cursor-pointer"
+                    className={`shrink-0 px-3 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                      aturSebelumKirim
+                        ? 'border-stone-200 bg-stone-100 text-stone-400 cursor-not-allowed'
+                        : 'border-stone-800 text-stone-900 hover:bg-stone-50 cursor-pointer'
+                    }`}
                   >
                     {selectedCourier ? 'Ganti' : 'Pilih Ekspedisi'}
                   </button>
@@ -526,10 +575,10 @@ export default function CheckoutPage({
               {/* Store Identity (Logo + Brand + Distributor Resmi) */}
               <div className="flex items-center gap-2.5 pb-3 border-b border-stone-100">
                 <div className="w-7 h-7 rounded-full overflow-hidden border border-[#F0C973] bg-white shadow-2xs shrink-0 flex items-center justify-center">
-                  <img src="/logo.jpg" alt="Afathar Shop" className="w-full h-full object-cover" />
+                  <img src="/logo.jpg" alt="Afatharshop" className="w-full h-full object-cover" />
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs sm:text-sm font-bold text-stone-900">Afathar Shop</span>
+                  <span className="text-xs sm:text-sm font-bold text-stone-900">Afatharshop</span>
                   <span className="bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[9.5px] font-bold px-1.5 py-0.5 rounded tracking-wide uppercase">
                     Distributor Resmi
                   </span>
@@ -564,10 +613,10 @@ export default function CheckoutPage({
                             Warna: {item.color || item.selectedColor}
                           </p>
                         )}
-                        <p className="text-xs font-bold text-stone-900 pt-1">
+                        <p className="text-xs font-bold text-stone-900 pt-1 whitespace-nowrap tabular-nums">
                           {formatRupiah(item.price)}
                           {Number(item.addon) > 0 && (
-                            <span className="ml-1 text-[10px] font-semibold text-amber-700">
+                            <span className="ml-1 text-[10px] font-semibold text-amber-700 whitespace-nowrap">
                               + {formatRupiah(Number(item.addon))} tambahan
                             </span>
                           )}
@@ -580,17 +629,6 @@ export default function CheckoutPage({
                     </div>
                   </div>
                 ))}
-              </div>
-
-              {/* Order Notes Field */}
-              <div className="pt-2">
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Catatan untuk pesanan ini..."
-                  className="w-full px-3.5 py-2.5 text-xs border border-stone-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-stone-400 placeholder:text-stone-400"
-                />
               </div>
 
             </div>
@@ -606,21 +644,21 @@ export default function CheckoutPage({
               </h2>
 
               <div className="space-y-2.5 text-xs text-stone-600">
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Total Harga Barang</span>
-                  <span className="font-semibold text-stone-900">
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">
                     {formatRupiah(totalItemsPrice)}
                   </span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Biaya Platform</span>
-                  <span className="font-semibold text-stone-900">Rp 0</span>
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">Rp 0</span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Total Ongkos Kirim</span>
-                  <span className="font-semibold text-stone-900 flex items-center gap-1.5">
+                  <span className="font-semibold text-stone-900 flex items-center gap-1.5 whitespace-nowrap tabular-nums">
                     Rp 0
                     <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200/80 px-1.5 py-0.5 rounded font-semibold">
                       Diinput Admin
@@ -634,9 +672,9 @@ export default function CheckoutPage({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-stone-200 flex justify-between items-center">
+              <div className="pt-3 border-t border-stone-200 flex justify-between items-center gap-2">
                 <span className="font-bold text-stone-900 text-xs sm:text-sm">Total</span>
-                <span className="font-bold text-base text-stone-900">
+                <span className="font-bold text-base text-stone-900 whitespace-nowrap tabular-nums">
                   {formatRupiah(grandTotal)}
                 </span>
               </div>
@@ -727,7 +765,7 @@ export default function CheckoutPage({
                           {addr.phoneDisplay}
                         </span>
                         {addr.isPrimary && (
-                          <span className="border border-stone-400 text-stone-800 text-[9px] font-bold px-1.5 py-0.2 rounded">
+                          <span className="border border-stone-400 text-stone-800 text-[9px] font-bold px-1.5 py-0.5 rounded">
                             Utama
                           </span>
                         )}
@@ -937,21 +975,21 @@ export default function CheckoutPage({
               <h4 className="text-xs font-bold text-stone-800">Detail Pesanan</h4>
 
               <div className="space-y-2.5 text-xs text-stone-600">
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Total Harga Barang</span>
-                  <span className="font-semibold text-stone-900">
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">
                     {formatRupiah(totalItemsPrice)}
                   </span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Biaya Platform</span>
-                  <span className="font-semibold text-stone-900">Rp 0</span>
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">Rp 0</span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Total Ongkos Kirim</span>
-                  <span className="font-semibold text-stone-900 flex items-center gap-1.5">
+                  <span className="font-semibold text-stone-900 flex items-center gap-1.5 whitespace-nowrap tabular-nums">
                     Rp 0
                     <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200/80 px-1.5 py-0.5 rounded font-semibold">
                       Diinput Admin
@@ -959,26 +997,30 @@ export default function CheckoutPage({
                   </span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Ekspedisi</span>
                   <span className="font-semibold text-stone-900 text-right">
-                    {selectedCourier || 'Diinput admin saat ongkir'}
+                    {aturSebelumKirim
+                      ? 'Diatur sebelum pengiriman'
+                      : (selectedCourier || 'Diinput admin saat ongkir')}
                   </span>
                 </div>
 
                 <div className="flex justify-between items-start gap-3">
                   <span className="shrink-0">Alamat</span>
                   <span className="font-semibold text-stone-900 text-right leading-relaxed">
-                    {activeAddress.name
-                      ? `${activeAddress.name} · ${activeAddress.address || '-'}`
-                      : 'Belum ada alamat'}
+                    {aturSebelumKirim
+                      ? 'Diatur sebelum pengiriman (wajib diisi setelah barang Ready)'
+                      : activeAddress.name
+                        ? `${activeAddress.name} · ${activeAddress.address || '-'}`
+                        : 'Belum ada alamat'}
                   </span>
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-stone-200 flex justify-between items-center">
+              <div className="pt-3 border-t border-stone-200 flex justify-between items-center gap-2">
                 <span className="font-bold text-stone-900 text-xs sm:text-sm">Total</span>
-                <span className="font-bold text-base text-stone-900">
+                <span className="font-bold text-base text-stone-900 whitespace-nowrap tabular-nums">
                   {formatRupiah(grandTotal)}
                 </span>
               </div>

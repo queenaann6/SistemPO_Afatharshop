@@ -1,7 +1,8 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import OrderDetailView from './OrderDetailView';
 import { SearchIcon, DocumentTextIcon } from '../../Icons';
 import { formatDisplayDate } from '../../../services/adapters';
+import { formatRupiah } from '../../../utils/formatRupiah';
 
 export default function MitraOrdersTab({
   onNavigateCatalog,
@@ -22,6 +23,7 @@ export default function MitraOrdersTab({
   const [activeFilter, setActiveFilter] = useState('Semua');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('Terbaru');
+  const historyPushedRef = useRef(false);
 
   // Pre-order list — empty for real data testing
   const initialOrdersList = [];
@@ -58,16 +60,45 @@ export default function MitraOrdersTab({
   const handleSelectOrder = (ord) => {
     setSelectedOrder(ord);
     if (typeof window !== 'undefined' && ord) {
-      localStorage.setItem('afathar_mitra_selected_order_no', String(ord.orderNo || ord.id || ''));
+      const key = String(ord.orderNo || ord.id || '');
+      localStorage.setItem('afathar_mitra_selected_order_no', key);
+      window.history.pushState({ __afatharMitraOrder: key }, '');
+      historyPushedRef.current = true;
     }
   };
 
   const handleBackFromDetail = () => {
+    // Kembali ke halaman/histori sebelumnya betulan, bukan sekadar reset state.
+    if (typeof window !== 'undefined' && historyPushedRef.current) {
+      historyPushedRef.current = false;
+      window.history.back();
+      return;
+    }
     setSelectedOrder(null);
     if (typeof window !== 'undefined') {
       localStorage.removeItem('afathar_mitra_selected_order_no');
     }
   };
+
+  // Tombol back/forward browser ikut menutup detail dan kembali ke daftar pesanan.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onPopState = (event) => {
+      historyPushedRef.current = false;
+      if (!event.state?.__afatharMitraOrder) {
+        setSelectedOrder(null);
+        localStorage.removeItem('afathar_mitra_selected_order_no');
+        return;
+      }
+      const key = String(event.state.__afatharMitraOrder);
+      const matched = combinedOrders.find(
+        (o) => String(o.orderNo || o.id || '') === key
+      );
+      if (matched) setSelectedOrder(matched);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [combinedOrders]);
 
   // Helper untuk menentukan apakah pesanan sudah Close PO
   const isOrderClosed = (ord) => {
@@ -112,6 +143,7 @@ export default function MitraOrdersTab({
 
     return (
       <OrderDetailView
+        key={liveOrder.orderNo || liveOrder.id}
         order={{
           ...liveOrder,
           isClosedPO,
@@ -139,7 +171,7 @@ export default function MitraOrdersTab({
             patch = args[1] || {};
           }
           setSelectedOrder((prev) => (prev ? { ...prev, ...patch } : prev));
-          onUpdateOrder?.(orderKey, patch);
+          return onUpdateOrder?.(orderKey, patch);
         }}
       />
     );
@@ -290,9 +322,9 @@ export default function MitraOrdersTab({
               {/* Bottom Row: Total Pembayaran & Detail Link */}
               <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-xs">
                 <span className="text-stone-500 text-[11px]">Total Pembayaran</span>
-                <div className="flex items-center gap-2">
-                  <span className="font-bold text-stone-900 text-sm">
-                    Rp {(ord.total || 0).toLocaleString('id-ID')}
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-bold text-stone-900 text-sm whitespace-nowrap tabular-nums">
+                    {formatRupiah(ord.total || 0)}
                   </span>
                   <span className="text-[11px] font-semibold text-[#6B1416] group-hover:underline">
                     Lihat Detail &gt;

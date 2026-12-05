@@ -3,13 +3,16 @@ import {
   Badge,
   Button,
   Card,
+  MKT,
   OrdersTable,
   PAY,
+  PROD,
   PageHead,
   Pagination,
   SearchBox,
   Select,
   StageTabs,
+  effectiveProd,
   orderStage
 } from '../poCore';
 
@@ -25,6 +28,7 @@ export default function FinanceOrdersTab({
   orderPag = { rows: [], page: 1, pageSize: 20, total: 0, setPage: () => {}, setPageSize: () => {} },
   setDetailInvoice = () => {},
   goTo = () => {},
+  setProduction = () => {},
   setOngkirModal = () => {},
   setResiModal = () => {},
   markReceived = () => {}
@@ -77,6 +81,29 @@ export default function FinanceOrdersTab({
                   Verif Ongkir
                 </Button>
               )}
+              {!o.deletedAt &&
+                o.marketingStatus === MKT.ACC &&
+                effectiveProd(o) !== PROD.READY &&
+                !['kirim', 'dikirim', 'selesai', 'ditolak'].includes(orderStage(o)) && (
+                  <>
+                    {effectiveProd(o) === PROD.QUEUE && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => setProduction(o, PROD.RUN)}
+                      >
+                        Mulai Produksi
+                      </Button>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="soft"
+                      onClick={() => setProduction(o, PROD.READY)}
+                    >
+                      Set Ready
+                    </Button>
+                  </>
+                )}
               {orderStage(o) === 'ongkir' && (
                 <Button
                   size="xs"

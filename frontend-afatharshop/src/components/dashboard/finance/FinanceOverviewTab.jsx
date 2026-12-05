@@ -145,7 +145,7 @@ export default function FinanceOverviewTab({
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className="text-xs font-bold text-gray-900">{rp(amount)}</p>
+                  <p className="text-xs font-bold text-gray-900 whitespace-nowrap tabular-nums">{rp(amount)}</p>
                   <p className="text-[10px] text-sky-700 font-semibold">Periksa → </p>
                 </div>
               </button>
@@ -164,7 +164,7 @@ export default function FinanceOverviewTab({
                 <p className="text-[11px] font-bold text-orange-800">Input ongkir</p>
                 <p className="text-[10px] text-orange-700/70">Pesanan ready dengan alamat lengkap</p>
               </div>
-              <span className="text-lg font-bold text-orange-700">{needOngkir.length}</span>
+              <span className="text-lg font-bold text-orange-700 tabular-nums">{needOngkir.length}</span>
             </button>
             <button
               type="button"
@@ -175,7 +175,7 @@ export default function FinanceOverviewTab({
                 <p className="text-[11px] font-bold text-teal-800">Input resi</p>
                 <p className="text-[10px] text-teal-700/70">Sudah lunas & siap dikirim</p>
               </div>
-              <span className="text-lg font-bold text-teal-700">{readyToShip.length}</span>
+              <span className="text-lg font-bold text-teal-700 tabular-nums">{readyToShip.length}</span>
             </button>
             <button
               type="button"
@@ -188,11 +188,11 @@ export default function FinanceOverviewTab({
                   {approvedPr.length} disetujui owner · menunggu transfer
                 </p>
               </div>
-              <span className="text-lg font-bold text-amber-700">{pendingPr.length}</span>
+              <span className="text-lg font-bold text-amber-700 tabular-nums">{pendingPr.length}</span>
             </button>
             <div className="pt-2 border-t border-gray-100">
               <p className="text-[10px] font-semibold uppercase text-gray-400 mb-1">Dana keluar</p>
-              <p className="text-sm font-bold text-rose-600">{rp(kasKeluar)}</p>
+              <p className="text-sm font-bold text-rose-600 whitespace-nowrap tabular-nums">{rp(kasKeluar)}</p>
               <p className="text-[10px] text-gray-400">Pengajuan yang sudah ditransfer owner</p>
             </div>
           </div>
@@ -221,7 +221,7 @@ export default function FinanceOverviewTab({
                   </p>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className="text-[11px] font-bold text-rose-600">{rp(o.outstanding)}</p>
+                  <p className="text-[11px] font-bold text-rose-600 whitespace-nowrap tabular-nums">{rp(o.outstanding)}</p>
                   <button
                     type="button"
                     onClick={() => openWA(o, 'ringkasan')}

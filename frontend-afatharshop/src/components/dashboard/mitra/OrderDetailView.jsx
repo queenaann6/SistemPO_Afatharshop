@@ -8,7 +8,8 @@ import InvoiceModal from '../../InvoiceModal';
 import { openInvoicePrintTab } from '../../../utils/printInvoice';
 import { dpPercentFor } from '../../../utils/terminScheme';
 import { getStoredAddresses, syncAddressBookFromApi, formatFullAddress, pushAddressBookItem } from './mitraAddressBook';
-import { formatDisplayDate } from '../../../services/adapters';
+import { formatDisplayDate, dbId } from '../../../services/adapters';
+import { formatRupiah } from '../../../utils/formatRupiah';
 
 const formatDateIndo = (val) => {
   if (!val || val === '-' || val === '—') return '-';
@@ -140,7 +141,8 @@ export default function OrderDetailView({
     const hasSplits = rawItems.some((item) => item.splits && item.splits.length > 0);
     if (hasSplits) return rawItems;
 
-    if (primaryAddress) {
+    const hasExplicitCheckoutAddress = !order?.aturSebelumKirim && Boolean(order?.addressId || order?.addressObject);
+    if (hasExplicitCheckoutAddress && primaryAddress) {
       const courierObj = order?.courier
         ? { id: order.courier.toLowerCase().replace(/[^a-z0-9]+/g, '_'), name: order.courier }
         : null;
@@ -187,18 +189,32 @@ export default function OrderDetailView({
 
   // Master ekspedisi updated dynamically by Admin Marketing / Finance
   const availableCouriers = useMemo(() => {
-    if (adminCouriers && adminCouriers.length > 0) {
-      const activeList = adminCouriers.filter((c) => c.active !== false);
-      if (activeList.length > 0) return activeList.map((c) => c.name);
-    }
-    return [
+    const fallback = [
       'JNE Trucking (JTR)',
       'J&T Cargo',
       'Dakota Cargo',
       'SiCepat Cargo / Gokil',
       'Pos Indonesia Pos Reguler'
     ];
-  }, [adminCouriers]);
+    const base =
+      adminCouriers && adminCouriers.length > 0
+        ? adminCouriers.filter((c) => c.active !== false).map((c) => c.name).filter(Boolean)
+        : [];
+    const merged = base.length > 0 ? [...base] : [...fallback];
+    const seen = new Set(merged.map((n) => String(n).trim().toLowerCase()));
+    const addExtra = (name) => {
+      const s = String(name || '').trim();
+      if (!s || s === '-' || s === '—' || s.toLowerCase().includes('ditentukan sebelum')) return;
+      const k = s.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push(s);
+      }
+    };
+    addExtra(order?.courier);
+    items.forEach((it) => (it.splits || []).forEach((sp) => addExtra(sp?.courier?.name)));
+    return merged;
+  }, [adminCouriers, order?.courier, items]);
 
   // Modal States
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -226,7 +242,8 @@ export default function OrderDetailView({
     const rawItems = order?.items || [];
     const hasSplits = rawItems.some((item) => item.splits && item.splits.length > 0);
     if (hasSplits) return [];
-    if (primaryAddress) {
+    const hasExplicitCheckoutAddress = !order?.aturSebelumKirim && Boolean(order?.addressId || order?.addressObject);
+    if (hasExplicitCheckoutAddress && primaryAddress) {
       const courierObj = order?.courier
         ? { id: order.courier.toLowerCase().replace(/[^a-z0-9]+/g, '_'), name: order.courier }
         : null;
@@ -237,14 +254,25 @@ export default function OrderDetailView({
   const [courierTargetAddress, setCourierTargetAddress] = useState(null);
   const [courierChoice, setCourierChoice] = useState('');
 
-  const persistItems = (nextItems) => {
-    if (isClosedPO) {
-      setNotification('Batch PO sudah ditutup — item pesanan tidak dapat diubah lagi.');
+  const persistItems = async (nextItems, { allowSplitOnly = false } = {}) => {
+    if (isClosedPO && !allowSplitOnly) {
+      const msg = 'Batch PO sudah ditutup — item pesanan tidak dapat diubah lagi.';
+      setNotification(msg);
       setTimeout(() => setNotification(''), 3500);
-      return;
+      throw new Error(msg);
     }
+    const prevItems = items;
     setItems(nextItems);
-    onUpdateOrder?.({ items: nextItems, invoice: orderInvoice || order?.orderNo || order?.id });
+    if (!onUpdateOrder) return true;
+    try {
+      await onUpdateOrder({ items: nextItems, invoice: orderInvoice || order?.orderNo || order?.id });
+      return true;
+    } catch (err) {
+      setItems(prevItems);
+      setNotification(err?.message || 'Gagal menyimpan perubahan ke server.');
+      setTimeout(() => setNotification(''), 4000);
+      throw err;
+    }
   };
 
   const openAllocationFor = (address) => {
@@ -308,38 +336,50 @@ export default function OrderDetailView({
     setTimeout(() => setNotification(''), 3500);
   };
 
-  const handleSaveAllocations = (allocations) => {
+  const handleSaveAllocations = (allocations, senderInfo = {}) => {
     if (!allocationAddress) return;
-    const targetId = String(allocationAddress.id);
+    const hasCustomName = senderInfo && Object.prototype.hasOwnProperty.call(senderInfo, 'senderName');
+    const hasCustomPhone = senderInfo && Object.prototype.hasOwnProperty.call(senderInfo, 'senderPhone');
+    const addrMatchKey = (a) => String(a?.id ?? a?.recipient ?? a?.name ?? '');
+    const targetId = addrMatchKey(allocationAddress);
     const nextItems = items.map((item) => {
       const alloc = allocations.find((a) => String(a.itemId) === String(item.id));
       if (!alloc) return item;
-      const qty = Math.max(0, Number(alloc.qty) || 0);
       const existing = (item.splits || []).filter(
-        (s) => String(s.address?.id) === targetId
+        (s) => addrMatchKey(s.address) === targetId
       );
       const others = (item.splits || []).filter(
-        (s) => String(s.address?.id) !== targetId
+        (s) => addrMatchKey(s.address) !== targetId
       );
+      const allocatedElsewhere = others.reduce((sum, s) => sum + (Number(s.qty) || 0), 0);
+      const maxAllowed = Math.max(0, (Number(item.qty) || 1) - allocatedElsewhere);
+      const parsedQty = parseInt(alloc.qty, 10);
+      const qty = Math.max(0, Math.min(maxAllowed, Number.isNaN(parsedQty) ? 0 : parsedQty));
       if (qty === 0) return { ...item, splits: others };
       const base = existing[0] || {};
       const addressCourier =
         base.courier ||
-        extraAddresses.find((a) => String(a.id) === targetId)?.courier ||
+        extraAddresses.find((a) => addrMatchKey(a) === targetId)?.courier ||
         null;
+      const resolvedSenderName = hasCustomName
+        ? (senderInfo.senderName || base.senderName || senderIdentity.name)
+        : (base.senderName || senderIdentity.name);
+      const resolvedSenderPhone = hasCustomPhone
+        ? (senderInfo.senderPhone || base.senderPhone || senderIdentity.phone)
+        : (base.senderPhone || senderIdentity.phone);
       const split = {
         id: base.id || Date.now() + Math.floor(Math.random() * 1000),
         address: allocationAddress,
         qty,
         weight: qty * (Number(item.unitWeight) || 300),
-        senderName: base.senderName || senderIdentity.name,
-        senderPhone: base.senderPhone || senderIdentity.phone,
+        senderName: resolvedSenderName,
+        senderPhone: resolvedSenderPhone,
         senderNotes: base.senderNotes || senderIdentity.notes,
         courier: addressCourier
       };
       return { ...item, splits: [...others, split] };
     });
-    persistItems(nextItems);
+    persistItems(nextItems, { allowSplitOnly: true });
     setNotification('Alokasi produk ke alamat berhasil disimpan.');
     setTimeout(() => setNotification(''), 3500);
   };
@@ -350,17 +390,42 @@ export default function OrderDetailView({
       (item.splits || []).forEach((split) => {
         const key = String(split.address?.id ?? split.address?.recipient ?? split.id);
         if (!groups.has(key)) {
-          groups.set(key, { address: split.address, rows: [], courier: null });
+          groups.set(key, {
+            key,
+            address: split.address,
+            rows: [],
+            courier: null,
+            resi: '',
+            ongkir: 0,
+            weight: 0,
+            shippingNote: '',
+            senderName: '',
+            senderPhone: ''
+          });
         }
         const group = groups.get(key);
         group.rows.push({ item, split });
         if (split.courier) group.courier = split.courier;
+        if (split.resi) group.resi = split.resi;
+        const spOngkir = Number(split.ongkir ?? split.shipping_cost) || 0;
+        if (spOngkir > 0) group.ongkir = spOngkir;
+        const spWeight = Number(split.weight ?? split.weight_kg) || 0;
+        if (spWeight > 0) group.weight = spWeight;
+        if (split.shipping_note || split.shippingNote) {
+          group.shippingNote = split.shipping_note || split.shippingNote;
+        }
+        if (split.senderName || split.sender_name) {
+          group.senderName = split.senderName || split.sender_name;
+        }
+        if (split.senderPhone || split.sender_phone) {
+          group.senderPhone = split.senderPhone || split.sender_phone;
+        }
       });
     });
     extraAddresses.forEach((address) => {
-      const key = String(address.id);
+      const key = String(address?.id ?? address?.recipient ?? address?.name ?? '');
       if (!groups.has(key)) {
-        groups.set(key, { address, rows: [], courier: address.courier || null });
+        groups.set(key, { key, address, rows: [], courier: address.courier || null });
       } else if (!groups.get(key).courier && address.courier) {
         groups.get(key).courier = address.courier;
       }
@@ -386,15 +451,15 @@ export default function OrderDetailView({
   };
 
   const handleRemoveAddress = (address) => {
-    const targetId = String(address?.id);
+    const targetId = String(address?.id ?? address?.recipient ?? address?.name ?? '');
     setExtraAddresses((prev) =>
-      prev.filter((a) => String(a.id) !== targetId)
+      prev.filter((a) => String(a?.id ?? a?.recipient ?? a?.name ?? '') !== targetId)
     );
     const nextItems = items.map((item) => ({
       ...item,
-      splits: (item.splits || []).filter((sp) => String(sp.address?.id) !== targetId)
+      splits: (item.splits || []).filter((sp) => String(sp.address?.id ?? sp.address?.recipient ?? sp.address?.name ?? '') !== targetId)
     }));
-    persistItems(nextItems);
+    persistItems(nextItems, { allowSplitOnly: true });
     setNotification('Alamat berhasil dihapus.');
     setTimeout(() => setNotification(''), 3000);
   };
@@ -406,7 +471,7 @@ export default function OrderDetailView({
 
   const handleSaveAddressCourier = () => {
     if (!courierTargetAddress || !courierChoice) return;
-    const targetId = String(courierTargetAddress.id);
+    const targetId = String(courierTargetAddress.id ?? courierTargetAddress.recipient ?? courierTargetAddress.name ?? '');
     const courierObj = {
       id: courierChoice.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
       name: courierChoice
@@ -414,15 +479,15 @@ export default function OrderDetailView({
     const nextItems = items.map((item) => ({
       ...item,
       splits: (item.splits || []).map((split) =>
-        String(split.address?.id) === targetId ? { ...split, courier: courierObj } : split
+        String(split.address?.id ?? split.address?.recipient ?? split.address?.name ?? '') === targetId ? { ...split, courier: courierObj } : split
       )
     }));
     setExtraAddresses((prev) =>
-      prev.some((a) => String(a.id) === targetId)
-        ? prev.map((a) => (String(a.id) === targetId ? { ...a, courier: courierObj } : a))
+      prev.some((a) => String(a?.id ?? a?.recipient ?? a?.name ?? '') === targetId)
+        ? prev.map((a) => (String(a?.id ?? a?.recipient ?? a?.name ?? '') === targetId ? { ...a, courier: courierObj } : a))
         : [...prev, { ...courierTargetAddress, courier: courierObj }]
     );
-    persistItems(nextItems);
+    persistItems(nextItems, { allowSplitOnly: true });
     setNotification(
       `Jasa kirim untuk alamat ${courierTargetAddress.recipient || courierTargetAddress.name} disimpan: ${courierChoice}.`
     );
@@ -438,7 +503,7 @@ export default function OrderDetailView({
         splits: (item.splits || []).filter((sp) => sp.id !== splitId)
       };
     });
-    persistItems(nextItems);
+    persistItems(nextItems, { allowSplitOnly: true });
     setNotification('Alamat split berhasil dihapus.');
     setTimeout(() => setNotification(''), 3000);
   };
@@ -473,15 +538,19 @@ export default function OrderDetailView({
     };
 
     // Check DP
+    const dpExplicitlyUnpaid = ord.dpStatus === 'Belum' || isRejectedStr(ord.dpStatus);
     const isDpAcc =
-      ord.dpStatus === 'ACC' ||
-      ord.dpStatus === 'acc' ||
-      ord.dpStatus === 'Lunas' ||
-      ord.dpStatus === 'lunas' ||
-      ord.status === 'Produksi' ||
-      ord.status === 'Siap Kirim' ||
-      ord.status === 'Selesai' ||
-      (typeof ord.paymentStatus === 'string' && ord.paymentStatus.includes('Lunas'));
+      !dpExplicitlyUnpaid &&
+      (ord.dpStatus === 'ACC' ||
+        ord.dpStatus === 'acc' ||
+        ord.dpStatus === 'Lunas' ||
+        ord.dpStatus === 'lunas' ||
+        ord.status === 'Produksi' ||
+        ord.status === 'Siap Kirim' ||
+        ord.status === 'Selesai' ||
+        (typeof ord.paymentStatus === 'string' &&
+          /\blunas\b/i.test(ord.paymentStatus) &&
+          !/belum|menunggu/i.test(ord.paymentStatus)));
     const isDpRejected = !isDpAcc && isRejectedStr(ord.dpStatus);
     const isDpMenunggu =
       !isDpAcc &&
@@ -515,12 +584,14 @@ export default function OrderDetailView({
 
     // Check DP 2 / Cicilan
     if (ord.hasDp2 || Number(ord.dp2Nominal) > 0) {
+      const dp2ExplicitlyUnpaid = ord.dp2Status === 'Belum' || isRejectedStr(ord.dp2Status);
       const isDp2Acc =
-        ord.dp2Status === 'ACC' ||
-        ord.dp2Status === 'acc' ||
-        ord.dp2Status === 'Lunas' ||
-        ord.dp2Status === 'lunas' ||
-        ord.status === 'Selesai';
+        !dp2ExplicitlyUnpaid &&
+        (ord.dp2Status === 'ACC' ||
+          ord.dp2Status === 'acc' ||
+          ord.dp2Status === 'Lunas' ||
+          ord.dp2Status === 'lunas' ||
+          ord.status === 'Selesai');
       const isDp2Rejected = !isDp2Acc && isRejectedStr(ord.dp2Status);
       const isDp2Menunggu =
         !isDp2Acc &&
@@ -553,12 +624,14 @@ export default function OrderDetailView({
     }
 
     // Check Pelunasan
+    const pelExplicitlyUnpaid = ord.pelunasanStatus === 'Belum' || isRejectedStr(ord.pelunasanStatus);
     const isPelunasanAcc =
-      ord.pelunasanStatus === 'ACC' ||
-      ord.pelunasanStatus === 'acc' ||
-      ord.pelunasanStatus === 'Lunas' ||
-      ord.pelunasanStatus === 'lunas' ||
-      ord.status === 'Selesai';
+      !pelExplicitlyUnpaid &&
+      (ord.pelunasanStatus === 'ACC' ||
+        ord.pelunasanStatus === 'acc' ||
+        ord.pelunasanStatus === 'Lunas' ||
+        ord.pelunasanStatus === 'lunas' ||
+        ord.status === 'Selesai');
     const isPelunasanRejected = !isPelunasanAcc && isRejectedStr(ord.pelunasanStatus);
     const isPelunasanMenunggu =
       !isPelunasanAcc &&
@@ -665,22 +738,20 @@ export default function OrderDetailView({
 
   // Sinkronkan status pembayaran & bukti saat props order diupdate dari parent/Admin
   useEffect(() => {
-    setLocalPayments((prev) => {
-      const fromOrder = buildPaymentsFromOrder(order);
-      return {
-        ...prev,
-        ...fromOrder
-      };
-    });
+    setLocalPayments(buildPaymentsFromOrder(order));
   }, [
     order?.dpStatus,
     order?.dpProof,
+    order?.dpNote,
     order?.dp2Status,
     order?.dp2Proof,
+    order?.dp2Note,
     order?.pelunasanStatus,
     order?.pelunasanProof,
+    order?.pelunasanNote,
     order?.ongkirStatus,
     order?.ongkirProof,
+    order?.ongkirNote,
     order?.status,
     order?.orderNo,
     order?.id
@@ -774,22 +845,29 @@ export default function OrderDetailView({
     order?.dpStatus === 'acc' ||
     order?.dpStatus === 'Lunas' ||
     order?.dpStatus === 'lunas' ||
-    order?.status === 'Produksi' ||
-    order?.status === 'Dalam Produksi' ||
-    order?.status === 'Siap Kirim' ||
-    order?.status === 'Selesai' ||
+    ((order?.dpStatus !== 'Belum' &&
+      !String(order?.dpStatus || '').toLowerCase().includes('tolak')) &&
+      (order?.status === 'Produksi' ||
+        order?.status === 'Dalam Produksi' ||
+        order?.status === 'Siap Kirim' ||
+        order?.status === 'Selesai')) ||
     localPayments?.dp?.status === 'Lunas';
 
-  const isReady =
-    order?.productionStatus === 'Ready' ||
-    Boolean(order?.readyAt) ||
-    String(order?.status || '').toLowerCase().includes('ready') ||
-    String(order?.status || '').toLowerCase().includes('alamat') ||
-    String(order?.status || '').toLowerCase().includes('ongkir') ||
-    String(order?.status || '').toLowerCase().includes('pelunasan') ||
-    String(order?.status || '').toLowerCase().includes('siap') ||
-    String(order?.status || '').toLowerCase().includes('kirim') ||
-    String(order?.status || '').toLowerCase().includes('selesai');
+  const prodStatLower = String(order?.productionStatus || '').toLowerCase();
+  const isExplicitProdPending = prodStatLower === 'antrian' || prodStatLower === 'produksi';
+  const isReady = isExplicitProdPending
+    ? false
+    : (
+      prodStatLower === 'ready' ||
+      Boolean(order?.readyAt) ||
+      String(order?.status || '').toLowerCase().includes('ready') ||
+      String(order?.status || '').toLowerCase().includes('alamat') ||
+      String(order?.status || '').toLowerCase().includes('ongkir') ||
+      String(order?.status || '').toLowerCase().includes('pelunasan') ||
+      String(order?.status || '').toLowerCase().includes('siap') ||
+      String(order?.status || '').toLowerCase().includes('kirim') ||
+      String(order?.status || '').toLowerCase().includes('selesai')
+    );
 
   const ongkirAmount = Number(order?.ongkir) || 0;
   const hasOngkir = ongkirAmount > 0;
@@ -799,11 +877,13 @@ export default function OrderDetailView({
     localConfirmed ||
     Boolean(order?.addressConfirmed || order?.addressSubmitted) ||
     hasOngkir ||
-    String(order?.status || '').toLowerCase().includes('ongkir') ||
-    String(order?.status || '').toLowerCase().includes('pelunasan') ||
-    String(order?.status || '').toLowerCase().includes('siap') ||
-    String(order?.status || '').toLowerCase().includes('kirim') ||
-    String(order?.status || '').toLowerCase().includes('selesai');
+    (!isExplicitProdPending && (
+      String(order?.status || '').toLowerCase().includes('ongkir') ||
+      String(order?.status || '').toLowerCase().includes('pelunasan') ||
+      String(order?.status || '').toLowerCase().includes('siap') ||
+      String(order?.status || '').toLowerCase().includes('kirim') ||
+      String(order?.status || '').toLowerCase().includes('selesai')
+    ));
 
   const totalPelunasanWithOngkir = pelunasanNominal + ongkirAmount;
 
@@ -816,7 +896,9 @@ export default function OrderDetailView({
     order?.pelunasanStatus === 'acc' ||
     order?.pelunasanStatus === 'Lunas' ||
     order?.pelunasanStatus === 'lunas' ||
-    order?.status === 'Selesai' ||
+    (order?.pelunasanStatus !== 'Belum' &&
+      !String(order?.pelunasanStatus || '').toLowerCase().includes('tolak') &&
+      order?.status === 'Selesai') ||
     localPayments?.pelunasan?.status === 'Lunas';
 
   const isOngkirLunas =
@@ -876,17 +958,65 @@ export default function OrderDetailView({
       };
       return { ...item, splits: [split] };
     });
-    persistItems(nextItems);
+    persistItems(nextItems, { allowSplitOnly: true });
     setNotification(`Semua produk dialokasikan ke alamat ${primaryAddress.recipient || primaryAddress.name}.`);
     setTimeout(() => setNotification(''), 3500);
   };
 
   const handleConfirmAddressSubmit = async () => {
+    const needsExplicitAddress = (order?.aturSebelumKirim || !order?.addressId) && addressGroups.length === 0;
+    if (needsExplicitAddress) {
+      setNotification('Alamat pengiriman belum diisi. Silakan pilih alamat atau tambah alamat penerima terlebih dahulu.');
+      setTimeout(() => setNotification(''), 4000);
+      return;
+    }
     setIsSubmittingAddress(true);
     setLocalConfirmed(true);
-    const primaryAddr = primaryAddress || addressGroups[0]?.address || order?.address || buyerAddress;
-    const addressId = primaryAddr?.id ?? order?.addressId ?? null;
+    const primaryAddr =
+      (addressGroups.length > 0 ? addressGroups[0]?.address : null) ||
+      (!order?.aturSebelumKirim ? primaryAddress : null) ||
+      order?.address ||
+      buyerAddress;
+    const rawAddrId = primaryAddr?.id ?? order?.addressId ?? null;
+    const numericAddressId = /^\d+$/.test(String(rawAddrId ?? '').trim()) ? Number(rawAddrId) : null;
     const courier = selectedCourier || addressGroups[0]?.courier?.name || order?.courier || 'JNE Trucking (JTR)';
+    const courierObj = courier
+      ? { id: courier.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''), name: courier }
+      : null;
+
+    const syncedItems = (items || []).map((it) => {
+      const existingSplits = Array.isArray(it.splits) ? it.splits : [];
+      if (existingSplits.length > 0) {
+        return {
+          ...it,
+          splits: existingSplits.map((sp) => ({
+            ...sp,
+            courier: sp.courier?.name ? sp.courier : courierObj
+          }))
+        };
+      }
+      if (primaryAddr && typeof primaryAddr === 'object') {
+        const qty = Number(it.qty) || 1;
+        return {
+          ...it,
+          splits: [
+            {
+              id: Date.now() + Math.floor(Math.random() * 1000),
+              address: primaryAddr,
+              qty,
+              weight: qty * (Number(it.unitWeight) || 300),
+              senderName: senderIdentity.name,
+              senderPhone: senderIdentity.phone,
+              senderNotes: senderIdentity.notes,
+              courier: courierObj
+            }
+          ]
+        };
+      }
+      return it;
+    });
+    const hasSplitsToPersist = syncedItems.some((it) => Array.isArray(it.splits) && it.splits.length > 0);
+    setItems(syncedItems);
 
     const patch = {
       addressConfirmed: true,
@@ -896,7 +1026,9 @@ export default function OrderDetailView({
       ekspedisi: courier,
       courier_name: courier,
       address: typeof primaryAddr === 'object' ? (primaryAddr.address || formatFullAddress(primaryAddr)) : primaryAddr,
-      addressId: addressId
+      ...(numericAddressId ? { addressId: numericAddressId } : {}),
+      items: syncedItems,
+      _skipServerSync: true
     };
 
     if (onUpdateOrder) {
@@ -906,12 +1038,46 @@ export default function OrderDetailView({
     try {
       const orderId = order?.backendId || order?.id || order?.orderNo || order?.invoice;
       if (tokenStore.get() && orderId) {
-        await api.updateOrderAddress(orderId, {
-          address_id: Number.isInteger(Number(addressId)) ? Number(addressId) : null,
+        if (hasSplitsToPersist) {
+          await api.updateOrder(orderId, {
+            ...(numericAddressId ? { address_id: numericAddressId } : {}),
+            courier_name: courier,
+            notes: order?.note || '',
+            is_split_address: true,
+            items: syncedItems.map((it) => ({
+              product_variant_id: it.variantId || it.product_variant_id || null,
+              product_id: it.productId || it.product_id || null,
+              model: it.variation || it.model || null,
+              variation: it.variation || it.model || null,
+              size: it.size || null,
+              color: it.color || null,
+              quantity: Math.max(1, Number(it.qty) || 1),
+              unit_price: Number(it.price) || 0,
+              fee: Number(it.fee) || 0,
+              discount_nominal: Number(it.discountNominal) || 0,
+              addon_nominal: Number(it.addonNominal ?? ((Number(it.addon) || 0) * Math.max(1, Number(it.qty) || 1))),
+              subtotal:
+                Number(it.subtotal) ||
+                Math.max(
+                  0,
+                  (Number(it.price) || 0) * Math.max(1, Number(it.qty) || 1) -
+                    (Number(it.discountNominal) || 0) +
+                    Number(it.addonNominal ?? ((Number(it.addon) || 0) * Math.max(1, Number(it.qty) || 1)))
+                ),
+              address_id: it.addressId || it.address_id || numericAddressId || null,
+              splits: Array.isArray(it.splits) ? it.splits : []
+            }))
+          });
+        }
+        const addrRes = await api.updateOrderAddress(orderId, {
+          ...(numericAddressId ? { address_id: numericAddressId } : {}),
           courier_name: courier,
           notes: order?.note || '',
-          is_split_address: addressGroups.length > 0
+          is_split_address: hasSplitsToPersist
         });
+        if (addrRes?.data && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('afathar:refresh-mitra'));
+        }
       }
       setNotification('Alamat pengiriman berhasil dikonfirmasi. Diteruskan ke Admin untuk penimbangan ongkir.');
     } catch (err) {
@@ -992,20 +1158,22 @@ export default function OrderDetailView({
   };
 
   // Add or Edit Product Handler
-  const handleSaveProduct = (newProduct) => {
-    const fallbackProductId = items[0]?.productId || order?.produkId || order?.productId || null;
+  const handleSaveProduct = async (newProduct) => {
+    const fallbackProductId = dbId(items[0]?.productId) || dbId(order?.produkId) || dbId(order?.productId) || null;
     const enriched = {
       ...newProduct,
-      productId: newProduct.productId || fallbackProductId,
-      variantId: newProduct.variantId || items.find((i) => i.variant === newProduct.variant)?.variantId || null
+      productId: dbId(newProduct.productId) || fallbackProductId,
+      variantId: dbId(newProduct.variantId) || items.find((i) => i.variant === newProduct.variant)?.variantId || null
     };
-    if (editingItem) {
-      persistItems(items.map((item) => (item.id === enriched.id ? enriched : item)));
-      setNotification(`Produk "${enriched.variant}" berhasil diperbarui.`);
-    } else {
-      persistItems([...items, enriched]);
-      setNotification(`Produk "${enriched.variant}" berhasil ditambahkan ke pesanan PO.`);
-    }
+    const nextItems = editingItem
+      ? items.map((item) => (String(item.id) === String(enriched.id) ? enriched : item))
+      : [...items, enriched];
+    await persistItems(nextItems);
+    setNotification(
+      editingItem
+        ? `Produk "${enriched.variant}" berhasil diperbarui.`
+        : `Produk "${enriched.variant}" berhasil ditambahkan ke pesanan PO.`
+    );
     setTimeout(() => setNotification(''), 3500);
   };
 
@@ -1090,7 +1258,7 @@ export default function OrderDetailView({
           amount: amountToPay
         });
       } catch (err) {
-        alert(`Pembayaran via deposit gagal disimpan di server: ${err?.message || 'tidak diketahui'}.`);
+        alert(`Pembayaran via deposit gagal diproses: ${err?.message || 'silakan coba lagi'}.`);
         return;
       }
     }
@@ -1261,7 +1429,7 @@ export default function OrderDetailView({
         const uploadRes = await api.uploadFile(proofFileObj, 'proof');
         const serverPath = uploadRes?.data?.path || '';
         if (!serverPath) {
-          throw new Error('Server tidak mengembalikan path file bukti transfer.');
+          throw new Error('Gagal mengunggah bukti transfer. Silakan coba lagi.');
         }
         finalProofUrl = mediaUrl(serverPath);
 
@@ -1281,7 +1449,7 @@ export default function OrderDetailView({
         serverOrder = payData?.order ?? payRes?.order ?? null;
       } catch (err) {
         setIsUploadingProof(false);
-        alert(`Gagal mengirim bukti pembayaran ke server: ${err?.message || 'Silakan coba lagi.'}`);
+        alert(`Gagal mengirim bukti pembayaran: ${err?.message || 'Silakan coba lagi.'}`);
         return;
       }
     }
@@ -1453,6 +1621,8 @@ export default function OrderDetailView({
                 openInvoicePrintTab({
                   ...order,
                   items,
+                  subtotal: totalItemsPrice,
+                  total: (totalItemsPrice || 0) + (hasOngkir ? (Number(ongkirAmount) || 0) : 0),
                   dpNominal,
                   dpPct,
                   pelunasanNominal,
@@ -1506,7 +1676,11 @@ export default function OrderDetailView({
               </div>
               <div className="leading-snug space-y-0.5">
                 <span className="font-bold text-stone-900">Dalam Proses Produksi</span>
-                <p className="text-[11px] text-stone-600">DP terverifikasi. Pengisian alamat pengiriman akan dibuka setelah pesanan siap kirim.</p>
+                <p className="text-[11px] text-stone-600">
+                  {isPelunasanAcc
+                    ? 'DP & Pelunasan telah terverifikasi. Barang masih dalam tahap produksi (Menunggu Ready). Pengisian alamat pengiriman akan dibuka setelah barang Ready.'
+                    : 'DP terverifikasi. Pengisian alamat pengiriman akan dibuka setelah pesanan siap kirim.'}
+                </p>
               </div>
             </div>
           ) : !isAddressConfirmed ? (
@@ -1536,7 +1710,7 @@ export default function OrderDetailView({
               </div>
               <div className="leading-snug space-y-0.5">
                 <span className="font-bold text-sky-950">Menunggu Pembayaran Pelunasan</span>
-                <p className="text-[11px] text-sky-800">Silakan selesaikan pembayaran pelunasan produk sebesar <strong>Rp {Number(pelunasanNominal || 0).toLocaleString('id-ID')}</strong>.</p>
+                <p className="text-[11px] text-sky-800">Silakan selesaikan pembayaran pelunasan produk sebesar <strong className="whitespace-nowrap tabular-nums">{formatRupiah(pelunasanNominal)}</strong>.</p>
               </div>
             </div>
           ) : !isOngkirLunas ? (
@@ -1546,17 +1720,17 @@ export default function OrderDetailView({
               </div>
               <div className="leading-snug space-y-0.5">
                 <span className="font-bold text-amber-950">Menunggu Pembayaran Ongkos Kirim</span>
-                <p className="text-[11px] text-amber-800">Pelunasan produk selesai. Silakan upload bukti pembayaran ongkos kirim sebesar <strong>Rp {Number(ongkirAmount || 0).toLocaleString('id-ID')}</strong>.</p>
+                <p className="text-[11px] text-amber-800">Pelunasan produk selesai. Silakan upload bukti pembayaran ongkos kirim sebesar <strong className="whitespace-nowrap tabular-nums">{formatRupiah(ongkirAmount)}</strong>.</p>
               </div>
             </div>
-          ) : order?.resi ? (
+          ) : (order?.resi || order?.trackingNumber) ? (
             <div className="bg-stone-50 border border-stone-200 rounded-2xl p-3.5 text-xs text-stone-900 flex items-start gap-3">
               <div className="w-8 h-8 rounded-lg bg-stone-200/80 text-stone-700 flex items-center justify-center shrink-0 mt-0.5">
                 <TruckIcon className="w-4 h-4" />
               </div>
               <div className="leading-snug space-y-0.5">
                 <span className="font-bold text-stone-900">Pesanan Dalam Pengiriman</span>
-                <p className="text-[11px] text-stone-600">Nomor Resi: <strong className="font-mono">{order.resi}</strong> ({order.courier || selectedCourier}).</p>
+                <p className="text-[11px] text-stone-600">Nomor Resi: <strong className="font-mono">{order.resi || order.trackingNumber}</strong> ({order.courier || selectedCourier}).</p>
               </div>
             </div>
           ) : (
@@ -1574,7 +1748,7 @@ export default function OrderDetailView({
           {/* Biaya Platform */}
           <div className="space-y-0.5">
             <p className="text-[11px] text-stone-500 font-medium">Biaya Platform</p>
-            <p className="font-bold text-stone-900">Rp 0</p>
+            <p className="font-bold text-stone-900 whitespace-nowrap tabular-nums">Rp 0</p>
           </div>
 
           {/* Metode Pengiriman */}
@@ -1584,15 +1758,30 @@ export default function OrderDetailView({
               Estimasi Total Berat Produk: <strong>{(totalQty * 0.3).toFixed(1)} Kg</strong>
             </p>
             <div className="flex items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <p className="text-stone-800 font-semibold">{selectedCourier || order?.courier || (order?.aturSebelumKirim ? 'Ditentukan Sebelum Pengiriman' : 'Pilih Ekspedisi')}</p>
                 <p className="text-[11px] text-amber-700 font-semibold italic">
                   {hasOngkir
-                    ? `Ongkos Kirim: Rp ${Number(ongkirAmount || 0).toLocaleString('id-ID')}`
+                    ? `Total Ongkos Kirim: ${formatRupiah(ongkirAmount)}`
                     : (order?.aturSebelumKirim || !hasOngkir)
                       ? 'Ongkos Kirim: Rp 0 (Ditagih Menyusul saat barang siap dikirim)'
                       : '(Ongkos kirim di-update Admin setelah barang Ready & ditimbang)'}
                 </p>
+                {hasOngkir && addressGroups.some((g) => g.ongkir > 0) && (
+                  <div className="mt-1.5 space-y-0.5 text-[10px] text-stone-600 bg-stone-50 border border-stone-200/80 rounded-lg px-2.5 py-1.5">
+                    <p className="font-bold text-stone-700">Rincian Ongkir per Alamat:</p>
+                    {addressGroups.map((g, idx) => (
+                      <p key={g.key || idx}>
+                        • {g.address?.recipient || g.address?.name || `Alamat #${idx + 1}`}
+                        {g.courier?.name ? ` (${g.courier.name})` : ''}:{' '}
+                        <strong className="text-stone-900 whitespace-nowrap tabular-nums">
+                          {g.ongkir > 0 ? formatRupiah(g.ongkir) : 'Belum diisi'}
+                        </strong>
+                        {g.weight > 0 ? ` · ${g.weight} kg` : ''}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -1733,8 +1922,8 @@ export default function OrderDetailView({
                         </span>
                       ) : null}
                     </div>
-                    <p className="text-[#2563EB] font-bold text-xs mt-0.5">
-                      Rp {Number(nominal || 0).toLocaleString('id-ID')} ({stg.pct}%)
+                    <p className="text-[#2563EB] font-bold text-xs mt-0.5 whitespace-nowrap tabular-nums">
+                      {formatRupiah(nominal)} ({stg.pct}%)
                     </p>
                     <p className="text-[10px] text-stone-500 mt-0.5">
                       Bayar sebelum {formatDateIndo(stg.date || (isFirst ? dpDue : pelunasanDue))}
@@ -1827,8 +2016,8 @@ export default function OrderDetailView({
                       </span>
                     ) : null}
                   </div>
-                  <p className="text-[#2563EB] font-bold text-xs mt-0.5">
-                    Rp {Number(dpNominal || 0).toLocaleString('id-ID')} ({dpPct}%)
+                  <p className="text-[#2563EB] font-bold text-xs mt-0.5 whitespace-nowrap tabular-nums">
+                    {formatRupiah(dpNominal)} ({dpPct}%)
                   </p>
                   <p className="text-[10px] text-stone-500 mt-0.5">Bayar sebelum {formatDateIndo(dpDue)}</p>
                   {isDpRej && order?.dpNote && (
@@ -1909,8 +2098,8 @@ export default function OrderDetailView({
                       </span>
                     ) : null}
                   </div>
-                  <p className="text-[#2563EB] font-bold text-xs mt-0.5">
-                    Rp {Number(pelunasanNominal || 0).toLocaleString('id-ID')}
+                  <p className="text-[#2563EB] font-bold text-xs mt-0.5 whitespace-nowrap tabular-nums">
+                    {formatRupiah(pelunasanNominal)}
                   </p>
                   <p className="text-[10px] text-stone-500 mt-0.5">Bayar sebelum {formatDateIndo(pelunasanDue)}</p>
                   {isPelRej && order?.pelunasanNote && (
@@ -2027,7 +2216,7 @@ export default function OrderDetailView({
                 <th className="py-2.5 px-3">Produk</th>
                 <th className="py-2.5 px-3 text-center">Alokasi Alamat</th>
                 <th className="py-2.5 px-3 text-right">Harga</th>
-                <th className="py-2.5 px-3 text-right">Aksi</th>
+                <th className="py-2.5 px-3 text-center">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
@@ -2044,7 +2233,7 @@ export default function OrderDetailView({
                         alt={item.title}
                         className="w-16 h-16 rounded-xl object-cover shrink-0 border border-stone-200 shadow-2xs"
                       />
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <h5 className="font-bold text-stone-900 leading-snug text-xs sm:text-sm">{item.title}</h5>
                         <p className="text-[11px] text-stone-600 font-medium">Varian: {item.variant}</p>
                         <p className="text-[10px] text-stone-500 flex items-center gap-1">
@@ -2052,12 +2241,12 @@ export default function OrderDetailView({
                           <span>Jatuh tempo: {formatDateIndo(item.dueDate || order?.pelunasanDueDate || order?.readyEstimate || order?.closeDate) !== '-' ? formatDateIndo(item.dueDate || order?.pelunasanDueDate || order?.readyEstimate || order?.closeDate) : 'Sesuai jadwal PO'}</span>
                         </p>
                         {addon > 0 && (
-                          <p className="text-[10px] font-semibold text-amber-700">
-                            + Tambahan Rp {Number(addon || 0).toLocaleString('id-ID')}/pcs (di luar diskon)
+                          <p className="text-[10px] font-semibold text-amber-700 whitespace-nowrap tabular-nums">
+                            + Tambahan {formatRupiah(addon)}/pcs (di luar diskon)
                           </p>
                         )}
-                        <p className="text-xs font-bold text-[#6B1416]">
-                          Sub total: Rp {Number(item.subtotal || ((Number(item.price) || 0) * (Number(item.qty) || 1))).toLocaleString('id-ID')}
+                        <p className="text-xs font-bold text-[#6B1416] whitespace-nowrap tabular-nums">
+                          Sub total: {formatRupiah(item.subtotal || ((Number(item.price) || 0) * (Number(item.qty) || 1)))}
                         </p>
                       </div>
                     </div>
@@ -2067,7 +2256,7 @@ export default function OrderDetailView({
                   <td className="py-4 px-3 text-center">
                     {allocated > 0 ? (
                       <span
-                        className={`inline-block px-3 py-1 rounded-full text-[11px] font-semibold ${
+                        className={`inline-block px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap ${
                           allocated >= (Number(item.qty) || 1)
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                             : 'bg-sky-50 text-sky-700 border border-sky-200'
@@ -2076,7 +2265,7 @@ export default function OrderDetailView({
                         {allocated}/{item.qty} pcs dialokasikan
                       </span>
                     ) : (
-                      <span className="inline-block px-3 py-1 rounded-full text-[11px] font-medium bg-stone-100 text-stone-600 border border-stone-200">
+                      <span className="inline-block px-3 py-1 rounded-full text-[11px] font-medium bg-stone-100 text-stone-600 border border-stone-200 whitespace-nowrap">
                         Belum dibagi ({item.qty} pcs)
                       </span>
                     )}
@@ -2088,19 +2277,19 @@ export default function OrderDetailView({
                   </td>
 
                   {/* Price */}
-                  <td className="py-4 px-3 text-right">
-                    <p className="font-bold text-stone-900 text-xs sm:text-sm">Rp {Number(item.price || 0).toLocaleString('id-ID')}</p>
-                    <p className="text-[10px] text-stone-400 font-medium">
+                  <td className="py-4 px-3 text-right tabular-nums">
+                    <p className="font-bold text-stone-900 text-xs sm:text-sm whitespace-nowrap">{formatRupiah(item.price)}</p>
+                    <p className="text-[10px] text-stone-400 font-medium whitespace-nowrap">
                       {addon > 0
-                        ? `Mitra: Rp ${Number(item.price || 0).toLocaleString('id-ID')} + Rp ${Number(addon || 0).toLocaleString('id-ID')}`
+                        ? `Mitra: ${formatRupiah(item.price)} + ${formatRupiah(addon)}`
                         : 'Normal'}
                     </p>
                   </td>
 
                   {/* Action Buttons: Edit, Atur Alamat, Hapus */}
-                  <td className="py-4 px-3 text-right">
+                  <td className="py-4 px-3 text-center">
                     {!isClosedPO ? (
-                      <div className="flex flex-col items-end gap-1.5">
+                      <div className="flex flex-col items-center gap-1.5">
                         <button
                           onClick={() => {
                             setEditingItem(item);
@@ -2251,7 +2440,7 @@ export default function OrderDetailView({
                 </div>
                 <p className="text-stone-600 text-xs mt-0.5 leading-relaxed">
                   {hasOngkir
-                    ? `Biaya pengiriman Rp ${Number(ongkirAmount || 0).toLocaleString('id-ID')} (${order?.courier || selectedCourier || 'Ekspedisi'}) telah ditambahkan ke rincian tagihan.`
+                    ? `Biaya pengiriman ${formatRupiah(ongkirAmount)} (${order?.courier || selectedCourier || 'Ekspedisi'}) telah ditambahkan ke rincian tagihan.`
                     : 'Data alamat telah diterima Admin Finance untuk proses penimbangan paket dan kalkulasi ongkir.'}
                 </p>
               </div>
@@ -2370,6 +2559,14 @@ export default function OrderDetailView({
                       <p className="text-[10px] text-stone-400 font-mono mt-0.5">
                         {group.address?.phone}
                       </p>
+                      {(group.senderName || group.senderPhone || senderIdentity?.name) && (
+                        <p className="text-[10px] text-purple-700 font-semibold mt-0.5">
+                          Pengirim: {group.senderName || senderIdentity.name}
+                          {(group.senderPhone || senderIdentity.phone)
+                            ? ` (${group.senderPhone || senderIdentity.phone})`
+                            : ''}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -2382,6 +2579,17 @@ export default function OrderDetailView({
                     ) : (
                       <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-bold text-[10px]">
                         Belum ada jasa kirim
+                      </span>
+                    )}
+                    {(group.resi || order?.resi || order?.trackingNumber) && (
+                      <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 font-mono font-bold text-[10px]">
+                        Resi: {group.resi || order?.resi || order?.trackingNumber}
+                      </span>
+                    )}
+                    {group.ongkir > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 font-bold text-[10px] whitespace-nowrap tabular-nums">
+                        Ongkir: {formatRupiah(group.ongkir)}
+                        {group.weight > 0 ? ` · ${group.weight} kg` : ''}
                       </span>
                     )}
                     {canManageAddress && (
@@ -2421,7 +2629,7 @@ export default function OrderDetailView({
                     <tr className="bg-stone-50 text-stone-500 font-bold text-[10px] border-b border-stone-200">
                       <th className="px-3 py-2">Produk</th>
                       <th className="px-3 py-2 text-center w-16">Qty</th>
-                      <th className="px-3 py-2 text-right w-24">Aksi</th>
+                      <th className="px-3 py-2 text-center w-24">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100">
@@ -2449,10 +2657,10 @@ export default function OrderDetailView({
                             <p className="font-semibold text-stone-800">{item.title}</p>
                             <p className="text-[10px] text-stone-500">{item.variant}</p>
                           </td>
-                          <td className="px-3 py-2 text-center font-bold text-stone-700">
+                          <td className="px-3 py-2 text-center font-bold text-stone-700 tabular-nums">
                             {split.qty}x
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="px-3 py-2 text-center">
                             {canManageAddress && (
                               <button
                                 type="button"
@@ -2574,22 +2782,22 @@ export default function OrderDetailView({
               </h4>
 
               <div className="space-y-2.5 text-xs text-stone-600">
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Total harga</span>
-                  <span className="font-semibold text-stone-900">
-                    Rp {Number(totalItemsPrice || 0).toLocaleString('id-ID')}
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">
+                    {formatRupiah(totalItemsPrice)}
                   </span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Biaya Platform</span>
-                  <span className="font-semibold text-stone-900">Rp 0</span>
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">Rp 0</span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-2">
                   <span>Ongkos kirim</span>
-                  <span className="font-semibold text-stone-900">
-                    {hasOngkir ? `Rp ${Number(ongkirAmount || 0).toLocaleString('id-ID')}` : 'Rp 0'}
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">
+                    {hasOngkir ? formatRupiah(ongkirAmount) : 'Rp 0'}
                   </span>
                 </div>
 
@@ -2598,29 +2806,29 @@ export default function OrderDetailView({
                     {order.paymentStages.map((stg, sIdx) => {
                       const sNominal = Number(stg.amount || Math.round(totalItemsPrice * (stg.pct || 0) / 100));
                       return (
-                        <div key={sIdx} className="flex justify-between text-stone-500">
+                        <div key={sIdx} className="flex justify-between gap-2 text-stone-500">
                           <span>Termin {stageDisplayName(stg, sIdx, order.paymentStages.length)} ({stg.pct}%)</span>
-                          <span className="font-medium text-stone-800">Rp {Number(sNominal || 0).toLocaleString('id-ID')}</span>
+                          <span className="font-medium text-stone-800 whitespace-nowrap tabular-nums">{formatRupiah(sNominal)}</span>
                         </div>
                       );
                     })}
                   </div>
                 ) : (
                   <div className="pt-2 border-t border-dashed border-stone-200 space-y-1.5 text-[11px]">
-                    <div className="flex justify-between text-stone-500">
+                    <div className="flex justify-between gap-2 text-stone-500">
                       <span>Termin DP ({dpPct}%)</span>
-                      <span className="font-medium text-stone-800">Rp {Number(dpNominal || 0).toLocaleString('id-ID')}</span>
+                      <span className="font-medium text-stone-800 whitespace-nowrap tabular-nums">{formatRupiah(dpNominal)}</span>
                     </div>
-                    <div className="flex justify-between text-stone-500">
+                    <div className="flex justify-between gap-2 text-stone-500">
                       <span>Termin Pelunasan ({100 - dpPct}%)</span>
-                      <span className="font-medium text-stone-800">Rp {Number(pelunasanNominal || 0).toLocaleString('id-ID')}</span>
+                      <span className="font-medium text-stone-800 whitespace-nowrap tabular-nums">{formatRupiah(pelunasanNominal)}</span>
                     </div>
                   </div>
                 )}
               </div>
             </div>
 
-            <div className="pt-3 border-t border-stone-200 flex justify-between items-center">
+            <div className="pt-3 border-t border-stone-200 flex justify-between items-center gap-2">
               <div>
                 <p className="font-bold text-stone-900 text-xs sm:text-sm">Total Pembayaran</p>
                 {!hasOngkir && (
@@ -2629,8 +2837,8 @@ export default function OrderDetailView({
                   </p>
                 )}
               </div>
-              <span className="font-bold text-sm sm:text-base text-stone-900">
-                Rp {Number((totalItemsPrice || 0) + (hasOngkir ? (Number(ongkirAmount) || 0) : 0)).toLocaleString('id-ID')}
+              <span className="font-bold text-sm sm:text-base text-stone-900 whitespace-nowrap tabular-nums">
+                {formatRupiah((totalItemsPrice || 0) + (hasOngkir ? (Number(ongkirAmount) || 0) : 0))}
               </span>
             </div>
           </div>
@@ -2667,6 +2875,8 @@ export default function OrderDetailView({
         isOpen={isSplitModalOpen}
         address={allocationAddress}
         items={items}
+        defaultSenderName={senderIdentity.name}
+        defaultSenderPhone={senderIdentity.phone}
         onClose={() => {
           setIsSplitModalOpen(false);
           setAllocationAddress(null);
@@ -3013,42 +3223,42 @@ export default function OrderDetailView({
                 <div className="space-y-4">
                   {/* 1. Ringkasan Tagihan */}
                   <div className="bg-stone-50/80 border border-stone-200 rounded-xl p-4 space-y-3">
-                    <div className="flex items-center justify-between pb-2.5 border-b border-stone-200/70">
+                    <div className="flex items-center justify-between pb-2.5 border-b border-stone-200/70 gap-3">
                       <div>
                         <span className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider block">
                           Tagihan Tahap Ini
                         </span>
-                        <span className="text-lg font-extrabold text-[#6B1416]">
-                          Rp {Number(totalTagihanTahap || 0).toLocaleString('id-ID')}
+                        <span className="text-lg font-extrabold text-[#6B1416] whitespace-nowrap tabular-nums">
+                          {formatRupiah(totalTagihanTahap)}
                         </span>
                       </div>
                       <div className="text-right">
                         <span className="text-[11px] font-medium text-stone-500 block">
                           Saldo Deposit Anda
                         </span>
-                        <span className="text-xs font-bold text-emerald-700 font-mono">
+                        <span className="text-xs font-bold text-emerald-700 font-mono whitespace-nowrap tabular-nums">
                           {userBalanceFormatted}
                         </span>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-stone-600">
-                      <div className="flex justify-between">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs text-stone-600">
+                      <div className="flex justify-between gap-2">
                         <span>Total Pesanan:</span>
-                        <span className="font-semibold text-stone-800">
-                          Rp {Number(totalItemsPrice || 0).toLocaleString('id-ID')}
+                        <span className="font-semibold text-stone-800 whitespace-nowrap tabular-nums">
+                          {formatRupiah(totalItemsPrice)}
                         </span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex justify-between gap-2">
                         <span>Nominal Terbayar:</span>
-                        <span className="font-semibold text-emerald-700">
-                          Rp {Number(nominalTerbayar || 0).toLocaleString('id-ID')}
+                        <span className="font-semibold text-emerald-700 whitespace-nowrap tabular-nums">
+                          {formatRupiah(nominalTerbayar)}
                         </span>
                       </div>
-                      <div className="flex justify-between">
+                      <div className="flex justify-between gap-2">
                         <span>Sisa Tagihan PO:</span>
-                        <span className="font-semibold text-stone-800">
-                          Rp {Number(sisaPembayaran || 0).toLocaleString('id-ID')}
+                        <span className="font-semibold text-stone-800 whitespace-nowrap tabular-nums">
+                          {formatRupiah(sisaPembayaran)}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -3146,26 +3356,26 @@ export default function OrderDetailView({
                       </div>
 
                       <div className="bg-white border border-stone-200 rounded-lg p-3 space-y-1.5 text-xs">
-                        <div className="flex justify-between items-center text-stone-600">
+                        <div className="flex justify-between items-center gap-2 text-stone-600">
                           <span>Tagihan yang dibayar:</span>
-                          <span className="font-bold text-[#6B1416]">
-                            Rp {Number(totalTagihanTahap || 0).toLocaleString('id-ID')}
+                          <span className="font-bold text-[#6B1416] whitespace-nowrap tabular-nums">
+                            {formatRupiah(totalTagihanTahap)}
                           </span>
                         </div>
-                        <div className="flex justify-between items-center text-stone-600">
+                        <div className="flex justify-between items-center gap-2 text-stone-600">
                           <span>Saldo Deposit saat ini:</span>
-                          <span className="font-bold text-emerald-700 font-mono">
+                          <span className="font-bold text-emerald-700 font-mono whitespace-nowrap tabular-nums">
                             {userBalanceFormatted}
                           </span>
                         </div>
-                        <div className="border-t border-stone-100 pt-1.5 flex justify-between items-center">
+                        <div className="border-t border-stone-100 pt-1.5 flex justify-between items-center gap-2">
                           <span className="font-medium text-stone-700">Sisa saldo setelah bayar:</span>
                           <span
-                            className={`font-bold font-mono ${
+                            className={`font-bold font-mono whitespace-nowrap tabular-nums ${
                               userBalance >= totalTagihanTahap ? 'text-stone-900' : 'text-rose-600'
                             }`}
                           >
-                            Rp {Number(Math.max(0, userBalance - totalTagihanTahap) || 0).toLocaleString('id-ID')}
+                            {formatRupiah(Math.max(0, userBalance - totalTagihanTahap))}
                           </span>
                         </div>
                       </div>
@@ -3177,7 +3387,7 @@ export default function OrderDetailView({
                             <div>
                               <span className="font-bold block">Saldo Deposit Tidak Mencukupi</span>
                               <span className="text-[11px] text-rose-700">
-                                Kurang Rp {Number(totalTagihanTahap - userBalance || 0).toLocaleString('id-ID')} untuk menyelesaikan tagihan ini. Anda dapat melakukan Top Up deposit atau membayar lewat transfer bank manual.
+                                Kurang <span className="font-semibold whitespace-nowrap tabular-nums">{formatRupiah(Math.max(0, totalTagihanTahap - userBalance))}</span> untuk menyelesaikan tagihan ini. Anda dapat melakukan Top Up deposit atau membayar lewat transfer bank manual.
                               </span>
                             </div>
                           </div>
@@ -3229,7 +3439,7 @@ export default function OrderDetailView({
                             onClick={handlePayWithDepositSubmit}
                             className="px-5 py-2 text-xs font-bold text-white bg-[#6B1416] hover:bg-[#520C0E] rounded-lg transition cursor-pointer shadow-2xs flex items-center gap-1.5"
                           >
-                            <span>Bayar Sekarang (Rp {Number(totalTagihanTahap || 0).toLocaleString('id-ID')})</span>
+                            <span className="whitespace-nowrap">Bayar Sekarang ({formatRupiah(totalTagihanTahap)})</span>
                           </button>
                         </div>
                       )}
@@ -3463,8 +3673,8 @@ export default function OrderDetailView({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-stone-500">Nominal:</span>
-                  <span className="font-bold text-[#6B1416]">
-                    Rp {Number(previewProof.nominal || 0).toLocaleString('id-ID')}
+                  <span className="font-bold text-[#6B1416] whitespace-nowrap tabular-nums">
+                    {formatRupiah(previewProof.nominal)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -3507,6 +3717,8 @@ export default function OrderDetailView({
         order={{
           ...order,
           items,
+          subtotal: totalItemsPrice,
+          total: (totalItemsPrice || 0) + (hasOngkir ? (Number(ongkirAmount) || 0) : 0),
           dpNominal,
           dpPct,
           pelunasanNominal,

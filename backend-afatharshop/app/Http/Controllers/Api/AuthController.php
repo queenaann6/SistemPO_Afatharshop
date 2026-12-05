@@ -164,9 +164,18 @@ class AuthController extends Controller
 
     public function me()
     {
+        $user = auth('api')->user();
+        if ($user && isset($user->is_active) && !$user->is_active) {
+            return response()->json([
+                'success' => false,
+                'code'    => 'ACCOUNT_INACTIVE',
+                'message' => 'Akun Anda sedang dinonaktifkan. Silakan hubungi Admin atau Owner.',
+            ], 403);
+        }
+
         return response()->json([
             'success' => true,
-            'data'    => $this->userPayload(auth('api')->user()),
+            'data'    => $this->userPayload($user),
         ]);
     }
 
@@ -459,6 +468,15 @@ class AuthController extends Controller
     {
         $token = auth('api')->refresh();
         $user  = auth('api')->setToken($token)->user();
+        if ($user && isset($user->is_active) && !$user->is_active) {
+            auth('api')->logout();
+
+            return response()->json([
+                'success' => false,
+                'code'    => 'ACCOUNT_INACTIVE',
+                'message' => 'Akun Anda sedang dinonaktifkan. Silakan hubungi Admin atau Owner.',
+            ], 403);
+        }
 
         return $this->tokenResponse($token, $user);
     }

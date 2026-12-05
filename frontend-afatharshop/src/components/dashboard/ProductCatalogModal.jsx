@@ -154,6 +154,28 @@ export default function ProductCatalogModal({
   const [showAddModelModal, setShowAddModelModal] = useState(false);
   const [customModelName, setCustomModelName] = useState('');
 
+  // Normalisasi daftar kategori master dari API/database agar selalu punya { id, name }
+  const normalizedCategories = useMemo(() => {
+    const seen = new Set();
+    return (Array.isArray(categories) ? categories : [])
+      .map((c) => {
+        if (typeof c === 'object' && c !== null) {
+          const name = String(c.name || '').trim();
+          const id = c.id ?? c.backendId ?? null;
+          return name ? { id, name } : null;
+        }
+        const name = String(c || '').trim();
+        return name ? { id: null, name } : null;
+      })
+      .filter((c) => {
+        if (!c) return false;
+        const key = c.name.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  }, [categories]);
+
   // Brand object terpilih
   const selectedBrandObj = useMemo(() => {
     return brands.find((b) => isBrandMatch(b, { brand, brandId, backendId: brandId, name: brand }));
@@ -190,9 +212,25 @@ export default function ProductCatalogModal({
       setBrand(matchedBrand ? matchedBrand.name : initialBrand);
       setBrandId(initialData.brand_id || initialData.brandId || matchedBrand?.backendId || matchedBrand?.id || '');
 
-      const initialCategory = initialData.category || categories[0] || 'Gamis & Abaya';
-      setCategory(initialCategory);
-      setCategoryId(initialData.category_id || initialData.categoryId || '');
+      const rawCatId = initialData.category_id ?? initialData.categoryId ?? initialData.backendMeta?.categoryId ?? '';
+      const rawCatName = typeof initialData.category === 'object'
+        ? String(initialData.category?.name || '').trim()
+        : String(initialData.category || '').trim();
+      const matchedCat = normalizedCategories.find(
+        (c) =>
+          (rawCatId !== '' && rawCatId !== null && c.id != null && Number(c.id) === Number(rawCatId)) ||
+          (rawCatName !== '' && c.name.toLowerCase() === rawCatName.toLowerCase())
+      );
+      if (matchedCat) {
+        setCategory(matchedCat.name);
+        setCategoryId(matchedCat.id ?? rawCatId ?? '');
+      } else if (mode === 'create' && !rawCatName && !rawCatId && normalizedCategories.length > 0) {
+        setCategory(normalizedCategories[0].name);
+        setCategoryId(normalizedCategories[0].id ?? '');
+      } else {
+        setCategory(rawCatName);
+        setCategoryId(rawCatId);
+      }
 
       setSeries(initialData.rawSeries !== undefined ? initialData.rawSeries : (initialData.series || initialData.article_code || ''));
       setMaterialDetail(initialData.material_detail || initialData.materialDetail || initialData.material || '');
@@ -339,8 +377,8 @@ export default function ProductCatalogModal({
     } else {
       // Create mode
       setTitle('');
-      setCategory(categories[0] || 'Gamis & Abaya');
-      setCategoryId('');
+      setCategory(normalizedCategories[0]?.name || '');
+      setCategoryId(normalizedCategories[0]?.id ?? '');
       setBrand(brands[0]?.name || '');
       setBrandId(brands[0]?.backendId || brands[0]?.id || '');
       setSeries('');
@@ -392,7 +430,40 @@ export default function ProductCatalogModal({
       setSizes(['S', 'M', 'L', 'XL']);
       setVariants([]);
     }
-  }, [isOpen, initialData, brands, categories, poBatches]);
+  }, [isOpen, initialData, brands, normalizedCategories, poBatches]);
+
+  // Sinkronkan pilihan kategori jika master kategori dimuat/diperbarui saat modal terbuka
+  useEffect(() => {
+    if (!isOpen || normalizedCategories.length === 0) return;
+
+    if (categoryId !== '' && categoryId !== null && categoryId !== undefined) {
+      const matchedById = normalizedCategories.find(
+        (c) => c.id != null && Number(c.id) === Number(categoryId)
+      );
+      if (matchedById) {
+        if (category !== matchedById.name) {
+          setCategory(matchedById.name);
+        }
+        return;
+      }
+    }
+
+    const cleanCat = String(category || '').trim();
+    if (cleanCat) {
+      const matchedByName = normalizedCategories.find(
+        (c) => c.name.toLowerCase() === cleanCat.toLowerCase()
+      );
+      if (matchedByName) {
+        if (category !== matchedByName.name) setCategory(matchedByName.name);
+        if (matchedByName.id != null && String(categoryId) !== String(matchedByName.id)) {
+          setCategoryId(matchedByName.id);
+        }
+      }
+    } else if (mode === 'create') {
+      setCategory(normalizedCategories[0].name);
+      setCategoryId(normalizedCategories[0].id ?? '');
+    }
+  }, [isOpen, normalizedCategories]);
 
   const totalQuota = useMemo(() => {
     return variants.reduce((sum, v) => sum + (Number(v.quota) || 0), 0);
@@ -529,8 +600,8 @@ export default function ProductCatalogModal({
 
   const handleCategoryChange = (catName) => {
     setCategory(catName);
-    const cObj = categories.find((c) => (typeof c === 'object' ? c.name === catName : c === catName));
-    if (cObj && typeof cObj === 'object') setCategoryId(cObj.id || '');
+    const cObj = normalizedCategories.find((c) => c.name === catName);
+    setCategoryId(cObj?.id ?? '');
   };
 
   const handleBatchChange = (batchName) => {
@@ -642,7 +713,7 @@ export default function ProductCatalogModal({
       setShowNewBatchModal(false);
       setNewBatchName('');
     } catch (err) {
-      alert('Gagal membuat batch baru: ' + (err.message || 'Error server'));
+      alert('Gagal membuat batch baru: ' + (err.message || 'Terjadi gangguan koneksi'));
     }
   };
 
@@ -908,13 +979,16 @@ export default function ProductCatalogModal({
         (typeof brandId === 'string' && /^b-(\d+)$/i.test(brandId.trim()) ? Number(brandId.trim().replace(/^b-/i, '')) : null) ||
         undefined;
 
-      const selectedCatObj = categories.find((c) => (typeof c === 'object' ? c.id === categoryId || c.name === category : c === category));
+      const cleanCategory = category.trim();
+      const selectedCatObj = normalizedCategories.find(
+        (c) => c.name.toLowerCase() === cleanCategory.toLowerCase()
+      );
       const numericCatId =
-        (selectedCatObj && typeof selectedCatObj === 'object' && (selectedCatObj.id || selectedCatObj.backendId)) ||
-        (typeof categoryId === 'number' ? categoryId : null) ||
-        (typeof categoryId === 'string' && /^\d+$/.test(categoryId.trim()) ? Number(categoryId.trim()) : null) ||
-        (typeof categoryId === 'string' && /^cat-(\d+)$/i.test(categoryId.trim()) ? Number(categoryId.trim().replace(/^cat-/i, '')) : null) ||
-        undefined;
+        selectedCatObj?.id ??
+        (typeof categoryId === 'number' ? categoryId : null) ??
+        (typeof categoryId === 'string' && /^\d+$/.test(categoryId.trim()) ? Number(categoryId.trim()) : null) ??
+        (typeof categoryId === 'string' && /^cat-(\d+)$/i.test(categoryId.trim()) ? Number(categoryId.trim().replace(/^cat-/i, '')) : null) ??
+        null;
 
       const selectedBatchObj = poBatches.find((b) => b.id === poBatchId || b.name === batch);
       const numericBatchId =
@@ -928,7 +1002,7 @@ export default function ProductCatalogModal({
         name: title.trim(),
         brand: brand || 'Afatharshop',
         brand_id: numericBrandId,
-        category: category,
+        category: selectedCatObj?.name || cleanCategory,
         category_id: numericCatId,
         series: series.trim(),
         batch: batch || '',
@@ -1146,7 +1220,7 @@ export default function ProductCatalogModal({
                     <ul className="list-disc list-inside space-y-1 text-gray-500 text-[11px]">
                       <li>Foto sampul akan ditampilkan di halaman utama katalog dan etalase mitra.</li>
                       <li>Disarankan menggunakan rasio 1:1 (persegi) dengan pencahayaan jelas.</li>
-                      <li>Ukuran maksimal 5 MB. Foto tersimpan langsung di server internal sistem.</li>
+                      <li>Ukuran maksimal 5 MB.</li>
                     </ul>
                     {image && (
                       <button
@@ -1525,26 +1599,23 @@ export default function ProductCatalogModal({
                     onChange={(e) => handleCategoryChange(e.target.value)}
                     className="w-full text-sm px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-1 focus:ring-[#541221] bg-white text-gray-800"
                   >
-                    <option value="" disabled>-- Pilih Kategori --</option>
-                    {[
-                      ...new Set([
-                        'Gamis & Abaya',
-                        'Koko & Kemko',
-                        'Sarimbit Keluarga',
-                        'Dress & Oneset',
-                        'Hijab & Khimar',
-                        'Aksesoris & Scarf',
-                        ...categories.map((c) => (typeof c === 'object' ? c.name : c)),
-                        category
-                      ])
-                    ]
-                      .filter(Boolean)
-                      .map((catName) => (
-                        <option key={catName} value={catName}>
-                          {catName}
-                        </option>
-                      ))}
+                    <option value="" disabled>
+                      {normalizedCategories.length === 0 ? '-- Belum ada kategori di Master Kategori --' : '-- Pilih Kategori --'}
+                    </option>
+                    {normalizedCategories.map((cat) => (
+                      <option key={cat.id ?? cat.name} value={cat.name}>
+                        {cat.name}
+                      </option>
+                    ))}
+                    {category && !normalizedCategories.some((c) => c.name.toLowerCase() === category.trim().toLowerCase()) && (
+                      <option value={category}>{category}</option>
+                    )}
                   </select>
+                  {normalizedCategories.length === 0 && (
+                    <p className="mt-1 text-[11px] text-amber-700">
+                      Master kategori masih kosong. Tambahkan kategori terlebih dahulu di menu Kategori Produk.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1830,8 +1901,8 @@ export default function ProductCatalogModal({
                           <th className="px-3 py-2 font-medium">Warna</th>
                           <th className="px-3 py-2 font-medium">Ukuran</th>
                           <th className="px-3 py-2 font-medium">SKU</th>
-                          <th className="px-3 py-2 font-medium w-32">Harga Jual</th>
-                          <th className="px-3 py-2 font-medium w-28">Add-on</th>
+                          <th className="px-3 py-2 font-medium w-32 text-right">Harga Jual</th>
+                          <th className="px-3 py-2 font-medium w-28 text-right">Add-on</th>
                           <th className="px-3 py-2 font-medium w-20 text-right">Kuota</th>
                           <th className="px-2 py-2 w-8 text-center"></th>
                         </tr>
@@ -1880,7 +1951,7 @@ export default function ProductCatalogModal({
                                 />
                               </td>
 
-                              <td className="px-3 py-1.5">
+                              <td className="px-3 py-1.5 text-right">
                                 <div className="relative flex items-center">
                                   <span className="absolute left-2 text-[11px] text-gray-400 font-medium pointer-events-none">Rp</span>
                                   <input
@@ -1889,12 +1960,12 @@ export default function ProductCatalogModal({
                                     value={formatRupiah(v.price)}
                                     placeholder="0"
                                     onChange={(e) => handleVariantChange(v.id, 'price', Number(e.target.value.replace(/\D/g, '')) || 0)}
-                                    className="w-full text-xs pl-7 pr-2 py-1 rounded border border-gray-200 focus:border-[#541221] bg-white font-medium text-gray-900"
+                                    className="w-full text-xs pl-7 pr-2 py-1 text-right tabular-nums rounded border border-gray-200 focus:border-[#541221] bg-white font-medium text-gray-900"
                                   />
                                 </div>
                               </td>
 
-                              <td className="px-3 py-1.5">
+                              <td className="px-3 py-1.5 text-right">
                                 <div className="relative flex items-center">
                                   <span className="absolute left-2 text-[11px] text-gray-400 font-medium pointer-events-none">+Rp</span>
                                   <input
@@ -1903,7 +1974,7 @@ export default function ProductCatalogModal({
                                     value={formatRupiah(v.addon)}
                                     placeholder="0"
                                     onChange={(e) => handleVariantChange(v.id, 'addon', Number(e.target.value.replace(/\D/g, '')) || 0)}
-                                    className="w-24 text-xs pl-8 pr-2 py-1 rounded border border-gray-200 focus:border-[#541221] bg-white text-gray-700"
+                                    className="w-24 text-xs pl-8 pr-2 py-1 text-right tabular-nums rounded border border-gray-200 focus:border-[#541221] bg-white text-gray-700"
                                   />
                                 </div>
                               </td>
@@ -1915,7 +1986,7 @@ export default function ProductCatalogModal({
                                   value={formatRupiah(v.quota)}
                                   placeholder="0"
                                   onChange={(e) => handleVariantChange(v.id, 'quota', Number(e.target.value.replace(/\D/g, '')) || 0)}
-                                  className="w-16 text-right text-xs px-2 py-1 rounded border border-gray-200 focus:border-[#541221] bg-white font-medium"
+                                  className="w-16 text-right tabular-nums text-xs px-2 py-1 rounded border border-gray-200 focus:border-[#541221] bg-white font-medium"
                                 />
                               </td>
 

@@ -214,7 +214,9 @@ export default function PurchasingCatalogTab({
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
                 <div className="relative z-10">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-amber-200 drop-shadow-sm">{p.brand}</p>
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-amber-200 drop-shadow-sm">
+                    {p.brand}{p.category ? ` · ${p.category}` : ''}
+                  </p>
                   <h3 className="text-base font-bold text-white leading-tight drop-shadow-md">{p.title}</h3>
                 </div>
                 <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
@@ -234,9 +236,9 @@ export default function PurchasingCatalogTab({
                   <div>
                     <p className="text-[10px] text-gray-400 uppercase font-semibold">Harga Varian</p>
                     <div className="flex items-baseline gap-1.5 flex-wrap">
-                      <p className="text-lg font-bold text-gray-900">{priceRangeOf(p).label}</p>
+                      <p className="text-lg font-bold text-gray-900 whitespace-nowrap tabular-nums">{priceRangeOf(p).label}</p>
                       {p.isSale && p.originalPrice > p.price && (
-                        <span className="text-xs text-gray-400 line-through">
+                        <span className="text-xs text-gray-400 line-through whitespace-nowrap tabular-nums">
                           {rp(p.originalPrice)}
                         </span>
                       )}
@@ -282,8 +284,8 @@ export default function PurchasingCatalogTab({
                       <div key={v.id} className="flex items-center justify-between gap-2 text-[10px]">
                         <span className="text-gray-600 truncate">{variantLabel(v)}</span>
                         <span className="shrink-0 flex items-center gap-1.5">
-                          <span className="text-gray-800 font-semibold">{rp(vPrice)}</span>
-                          {vAddon > 0 && <span className="text-amber-700 font-semibold">+{rp(vAddon)}</span>}
+                          <span className="text-gray-800 font-semibold whitespace-nowrap tabular-nums">{rp(vPrice)}</span>
+                          {vAddon > 0 && <span className="text-amber-700 font-semibold whitespace-nowrap tabular-nums">+{rp(vAddon)}</span>}
                           <span className={left <= 0 ? 'text-rose-600 font-semibold' : 'text-gray-400'}>
                             sisa {left}
                           </span>

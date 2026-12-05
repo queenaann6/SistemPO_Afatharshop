@@ -280,9 +280,9 @@ export default function PurchasingManualProofTab({
             <tr>
               <th className={TH}>Tanggal</th>
               <th className={TH}>Invoice / Mitra</th>
-              <th className={TH}>Jenis</th>
+              <th className={`${TH} text-center`}>Jenis</th>
               <th className={`${TH} text-right`}>Nominal</th>
-              <th className={TH}>Bukti</th>
+              <th className={`${TH} text-center`}>Bukti</th>
               <th className={TH}>Diinput oleh</th>
             </tr>
           </thead>
@@ -294,15 +294,17 @@ export default function PurchasingManualProofTab({
                   <p className="font-semibold text-gray-900">{row.invoice}</p>
                   <p className="text-[10px] text-gray-400">{row.mitra}</p>
                 </td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   <Badge tone="amber">{row.kind}</Badge>
                 </td>
-                <td className={`${TD} text-right font-bold text-gray-900`}>{rp(row.amount)}</td>
-                <td className={TD}>
-                  <ProofThumb
-                    src={row.proof}
-                    onClick={() => setProofView({ src: row.proof, title: `Bukti ${row.kind} ${row.invoice}` })}
-                  />
+                <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(row.amount)}</td>
+                <td className={`${TD} text-center`}>
+                  <div className="flex justify-center">
+                    <ProofThumb
+                      src={row.proof}
+                      onClick={() => setProofView({ src: row.proof, title: `Bukti ${row.kind} ${row.invoice}` })}
+                    />
+                  </div>
                 </td>
                 <td className={TD}>{row.by || '—'}</td>
               </tr>

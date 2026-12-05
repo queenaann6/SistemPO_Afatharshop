@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { XIcon, ClockIcon, ShieldCheckIcon, CheckIcon } from './Icons';
 import { dpPercentFor } from '../utils/terminScheme';
+import { formatRupiah } from '../utils/formatRupiah';
 
 const normVal = (val) => String(val ?? '').trim().toLowerCase();
 
@@ -154,14 +155,6 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
     );
   }, [hasVariants, activeVariants, selectedModel, selectedColor, selectedSize]);
 
-  const formatRupiah = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0
-    }).format(val).replace('IDR', 'Rp');
-  };
-
   const unitPrice = Number(activeVariant?.userPrice ?? activeVariant?.price ?? product.price) || 0;
   const unitAddon = Number(activeVariant?.addon || 0);
   const totalPrice = (unitPrice + unitAddon) * qty;
@@ -246,7 +239,7 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
             <div className="space-y-4">
               <div>
                 <span className="text-xs font-bold tracking-wider text-amber-800 uppercase">
-                  {product.brand} • {product.category}
+                  {product.brand}{product.category ? ` • ${product.category}` : ''}
                 </span>
                 <h2 className="text-lg sm:text-xl font-bold text-stone-900 mt-0.5">
                   {product.title}
@@ -258,8 +251,8 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
 
               {/* Pricing Box */}
               <div className="bg-orange-50/60 border border-orange-100 rounded-xl p-3.5">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-xl sm:text-2xl font-bold text-red-600">
+                <div className="flex items-baseline gap-2 flex-wrap">
+                  <span className="text-xl sm:text-2xl font-bold text-red-600 whitespace-nowrap tabular-nums">
                     {formatRupiah(product.price)}
                   </span>
                   {(() => {
@@ -268,7 +261,7 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
                       : (product.sellingPrice && product.sellingPrice > product.price ? product.sellingPrice : null);
                     if (!strikethroughPrice) return null;
                     return (
-                      <span className="text-xs text-stone-400 line-through">
+                      <span className="text-xs text-stone-400 line-through whitespace-nowrap tabular-nums">
                         {formatRupiah(strikethroughPrice)}
                       </span>
                     );
@@ -420,7 +413,7 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
                       <span className="text-xs font-bold text-stone-900">Bayar DP {dpPct}%</span>
                       {orderType === 'dp' && <CheckIcon className="w-3.5 h-3.5 text-[#6B1416]" />}
                     </div>
-                    <p className="text-[11px] font-bold text-amber-800 mt-0.5">{formatRupiah(minDp)}</p>
+                    <p className="text-[11px] font-bold text-amber-800 mt-0.5 whitespace-nowrap tabular-nums">{formatRupiah(minDp)}</p>
                     <p className="text-[10px] text-stone-500 mt-0.5">Sisa pelunasan saat barang siap kirim</p>
                   </button>
 
@@ -437,7 +430,7 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
                       <span className="text-xs font-bold text-stone-900">Bayar Lunas</span>
                       {orderType === 'full' && <CheckIcon className="w-3.5 h-3.5 text-[#6B1416]" />}
                     </div>
-                    <p className="text-[11px] font-bold text-stone-900 mt-0.5">{formatRupiah(totalPrice)}</p>
+                    <p className="text-[11px] font-bold text-stone-900 mt-0.5 whitespace-nowrap tabular-nums">{formatRupiah(totalPrice)}</p>
                     <p className="text-[10px] text-stone-500 mt-0.5">Prioritas packing ekspedisi utama</p>
                   </button>
                 </div>
@@ -457,7 +450,7 @@ export default function ProductDetailModal({ product, onClose, onAddToCart }) {
                         : 'bg-[#6B1416] hover:bg-[#520C0E] text-white cursor-pointer hover:shadow-lg'
                     }`}
                   >
-                    <span>
+                    <span className="whitespace-nowrap">
                       {isClosed
                         ? 'PO Sudah Ditutup'
                         : variantMissing

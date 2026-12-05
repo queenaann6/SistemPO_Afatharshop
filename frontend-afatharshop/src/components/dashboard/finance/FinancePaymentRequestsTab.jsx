@@ -259,9 +259,9 @@ export default function FinancePaymentRequestsTab({
                 <th className={TH}>Kode</th>
                 <th className={TH}>Tujuan</th>
                 <th className={`${TH} text-right`}>Nominal</th>
-                <th className={TH}>Progres</th>
-                <th className={TH}>Status</th>
-                <th className={`${TH} text-right`}>Aksi</th>
+                <th className={`${TH} text-center`}>Progres</th>
+                <th className={`${TH} text-center`}>Status</th>
+                <th className={`${TH} text-center`}>Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -275,9 +275,9 @@ export default function FinancePaymentRequestsTab({
                     <p className="font-medium text-gray-800">{r.purpose}</p>
                     <p className="text-[10px] text-gray-400 truncate">Ref: {r.ref}</p>
                   </td>
-                  <td className={`${TD} text-right font-bold text-gray-900`}>{rp(r.amount)}</td>
-                  <td className={TD}>
-                    <div className="flex items-center gap-1">
+                  <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(r.amount)}</td>
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-1">
                       {prSteps(r).map((s) => (
                         <span
                           key={s.label}
@@ -294,13 +294,13 @@ export default function FinancePaymentRequestsTab({
                         />
                       ))}
                     </div>
-                    <p className="text-[10px] text-gray-400 mt-1">{r.bank} · {r.accountNo}</p>
+                    <p className="text-[10px] text-gray-400 mt-1 whitespace-nowrap">{r.bank} · {r.accountNo}</p>
                   </td>
-                  <td className={TD}>
+                  <td className={`${TD} text-center`}>
                     <Badge tone={preqTone(r.status)}>{r.status}</Badge>
                   </td>
-                  <td className={`${TD} text-right`}>
-                    <div className="flex items-center justify-end gap-1.5">
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-1.5">
                       {r.status === PREQ.REVIEW_MKT && (
                         <Button size="xs" variant="dangerOutline" onClick={() => cancelPR(r)}>
                           Batalkan

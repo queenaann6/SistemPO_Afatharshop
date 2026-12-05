@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRightIcon, XIcon, CartIcon, CheckIcon } from './Icons';
+import { formatRupiah } from '../utils/formatRupiah';
 
 export default function CartPage({
   cartItems,
@@ -30,16 +31,6 @@ export default function CartPage({
     }
     prevLenRef.current = cartItems.length;
   }, [cartItems.length]);
-
-  const formatRupiah = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0
-    })
-      .format(val)
-      .replace('IDR', 'Rp');
-  };
 
   const toggleSelect = (idx) => {
     if (selectedItems.includes(idx)) {
@@ -252,14 +243,14 @@ export default function CartPage({
                               </div>
 
                               {/* Info */}
-                              <div className="flex-1 space-y-1">
+                              <div className="flex-1 min-w-0 space-y-1">
                                 <h3 className="font-bold text-xs sm:text-sm text-stone-900 leading-snug">
                                   {item.title}
                                 </h3>
-                                <p className="text-xs sm:text-sm font-bold text-blue-700">
+                                <p className="text-xs sm:text-sm font-bold text-blue-700 whitespace-nowrap tabular-nums">
                                   {formatRupiah(item.price)}
                                   {Number(item.addon) > 0 && (
-                                    <span className="ml-1.5 text-[10px] font-semibold text-amber-700">
+                                    <span className="ml-1.5 text-[10px] font-semibold text-amber-700 whitespace-nowrap">
                                       + {formatRupiah(Number(item.addon))} tambahan
                                     </span>
                                   )}
@@ -317,9 +308,9 @@ export default function CartPage({
             <div className="lg:col-span-4">
               <div className="bg-white rounded-xl border border-stone-200/90 shadow-xs p-5 space-y-4 sticky top-24">
                 
-                <div className="flex items-center justify-between text-sm sm:text-base font-bold text-stone-900">
+                <div className="flex items-center justify-between gap-2 text-sm sm:text-base font-bold text-stone-900">
                   <span>Total Harga</span>
-                  <span className="text-base sm:text-lg font-bold text-stone-900">
+                  <span className="text-base sm:text-lg font-bold text-stone-900 whitespace-nowrap tabular-nums">
                     {formatRupiah(totalPrice)}
                   </span>
                 </div>

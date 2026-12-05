@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import api, { mediaUrl, tokenStore } from '../../../services/api';
 import { WalletIcon, PlusIcon, CheckIcon, EyeIcon, CameraIcon, XIcon } from '../../Icons';
+import { formatRupiah } from '../../../utils/formatRupiah';
 
 export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBankAccounts = [], deposits = [] }) {
   const fileInputRef = useRef(null);
@@ -46,25 +47,72 @@ export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBan
   // Deposit Submissions History
   const [depositHistory, setDepositHistory] = useState([]);
 
+  // Hapus entri optimistik lokal saat data deposit resmi dari server tersinkronisasi
+  useEffect(() => {
+    if (tokenStore.get() && Array.isArray(deposits)) {
+      setDepositHistory([]);
+    }
+  }, [deposits]);
+
   const activeDepositHistory = useMemo(() => {
+    const uId = currentUser?.id ? `m-${currentUser.id}` : '';
+    const uName = String(currentUser?.name || 'Mitra').trim().toLowerCase();
     const userDeposits = (deposits || []).filter((d) => {
-      const dName = String(d.mitraName || '').toLowerCase();
-      const uName = String(currentUser?.name || 'Mitra').toLowerCase();
+      if (uId && d.mitraId) return String(d.mitraId) === uId;
+      const dName = String(d.mitraName || '').trim().toLowerCase();
       return !dName || dName.includes(uName) || uName.includes(dName);
     });
 
-    if (userDeposits.length === 0) {
+    if (userDeposits.length === 0 && !tokenStore.get()) {
       return depositHistory;
     }
 
     const mapped = userDeposits.map((d) => {
       const st = String(d.status || '').toLowerCase();
+      const depType = String(d.type || 'deposit').toLowerCase();
       const isAcc = st === 'acc' || st.includes('berhasil') || st.includes('terbukti');
       const isTolak = st === 'tolak' || st.includes('tolak') || st.includes('batal');
+      const nominalNum = Number(d.nominal || 0);
+
+      if (depType === 'used') {
+        return {
+          id: String(d.id || '').toUpperCase().startsWith('DEP') ? d.id : `DEP-${d.id}`,
+          type: 'used',
+          date: d.date || 'Hari ini',
+          nominal: Math.abs(nominalNum),
+          isDebit: true,
+          bank: d.note || 'Pemakaian Bayar Tagihan PO',
+          status: 'Pemakaian Bayar PO',
+          statusColor: 'bg-sky-100 text-sky-800',
+          proof: '',
+          balanceAfter: d.balanceAfter,
+          note: d.note || ''
+        };
+      }
+
+      if (depType === 'penyesuaian') {
+        const isNegative = nominalNum < 0;
+        return {
+          id: String(d.id || '').toUpperCase().startsWith('DEP') ? d.id : `DEP-${d.id}`,
+          type: 'penyesuaian',
+          date: d.date || 'Hari ini',
+          nominal: Math.abs(nominalNum),
+          isDebit: isNegative,
+          bank: d.note || 'Penyesuaian Admin',
+          status: isNegative ? 'Penyesuaian Kurang' : 'Penyesuaian Tambah',
+          statusColor: 'bg-violet-100 text-violet-800',
+          proof: '',
+          balanceAfter: d.balanceAfter,
+          note: d.note || ''
+        };
+      }
+
       return {
         id: String(d.id || '').toUpperCase().startsWith('DEP') ? d.id : `DEP-${d.id}`,
+        type: 'deposit',
         date: d.date || 'Hari ini',
-        nominal: Number(d.nominal || 0),
+        nominal: nominalNum,
+        isDebit: false,
         bank: d.bank || '-',
         status: isAcc ? 'Berhasil Masuk Saldo' : isTolak ? 'Ditolak Finance' : 'Menunggu Validasi Admin Finance',
         statusColor: isAcc
@@ -73,6 +121,7 @@ export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBan
           ? 'bg-rose-100 text-rose-800'
           : 'bg-amber-100 text-amber-800',
         proof: mediaUrl(d.proof || ''),
+        balanceAfter: d.balanceAfter,
         note: d.note || ''
       };
     });
@@ -126,7 +175,7 @@ export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBan
         const uploaded = await api.uploadFile(proofFile, 'proof');
         proofPath = uploaded?.data?.path || '';
         if (!proofPath) {
-          throw new Error('Unggah bukti transfer ke server tidak mengembalikan URL/path berkas.');
+          throw new Error('Unggah bukti transfer gagal diproses.');
         }
         const created = await api.my.createDeposit({
           bank_account_id: currentBankObj.id,
@@ -209,13 +258,13 @@ export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBan
           </div>
           <div>
             <p className="text-xs text-amber-200/90 font-medium">Saldo Deposit Aktif Anda</p>
-            <h3 className="text-2xl sm:text-3xl font-extrabold mt-0.5 tracking-tight">
+            <h3 className="text-2xl sm:text-3xl font-extrabold mt-0.5 tracking-tight whitespace-nowrap tabular-nums">
               {currentUser?.balance || 'Rp 0'}
             </h3>
           </div>
         </div>
 
-        <div className="text-right text-[11px] text-stone-300 sm:max-w-xs leading-relaxed">
+        <div className="text-left sm:text-right text-[11px] text-stone-300 sm:max-w-xs leading-relaxed">
           <span>
             Verifikasi transfer deposit diproses langsung oleh tim <strong>Admin Finance</strong>.
           </span>
@@ -417,7 +466,7 @@ export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBan
               className="w-full sm:w-auto bg-[#6B1416] hover:bg-[#520C0E] disabled:opacity-60 text-white font-bold text-xs px-8 py-3 rounded-2xl shadow-sm transition flex items-center justify-center gap-2 cursor-pointer"
             >
               <PlusIcon className="w-4 h-4" />
-              <span>{isSubmitting ? 'Mengirim ke server...' : 'Kirim Konfirmasi Deposit'}</span>
+              <span>{isSubmitting ? 'Mengirim...' : 'Kirim Konfirmasi Deposit'}</span>
             </button>
           </div>
 
@@ -437,10 +486,10 @@ export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBan
               <tr className="border-b border-stone-200 text-stone-500 font-bold bg-stone-50/50">
                 <th className="py-2.5 px-3">ID Tiket</th>
                 <th className="py-2.5 px-3">Tanggal</th>
-                <th className="py-2.5 px-3">Nominal</th>
+                <th className="py-2.5 px-3 text-right">Nominal</th>
                 <th className="py-2.5 px-3">Rekening Tujuan</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3 text-right">Bukti Transfer</th>
+                <th className="py-2.5 px-3 text-center">Status</th>
+                <th className="py-2.5 px-3 text-center">Bukti Transfer</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 text-stone-700">
@@ -453,26 +502,35 @@ export default function MitraDepositTab({ currentUser, onDepositSubmit, adminBan
               ) : (
                 activeDepositHistory.map((dep) => (
                   <tr key={dep.id} className="hover:bg-stone-50/50 transition">
-                    <td className="py-3 px-3 font-mono font-bold text-stone-800">{dep.id}</td>
-                    <td className="py-3 px-3 text-stone-500">{dep.date}</td>
-                    <td className="py-3 px-3 font-bold text-[#6B1416]">
-                      Rp {Number(dep.nominal || 0).toLocaleString('id-ID')}
+                    <td className="py-3 px-3 font-mono font-bold text-stone-800 whitespace-nowrap">{dep.id}</td>
+                    <td className="py-3 px-3 text-stone-500 whitespace-nowrap">{dep.date}</td>
+                    <td className={`py-3 px-3 font-bold text-right whitespace-nowrap tabular-nums ${dep.isDebit ? 'text-rose-600' : 'text-[#6B1416]'}`}>
+                      {formatRupiah(dep.isDebit ? -Math.abs(Number(dep.nominal || 0)) : dep.nominal)}
+                      {dep.balanceAfter > 0 || dep.type === 'used' || dep.type === 'penyesuaian' ? (
+                        <p className="text-[10px] font-normal text-stone-400 whitespace-nowrap tabular-nums">
+                          Saldo akhir: {formatRupiah(dep.balanceAfter)}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="py-3 px-3 text-stone-600 font-medium">{dep.bank}</td>
-                    <td className="py-3 px-3">
-                      <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${dep.statusColor}`}>
+                    <td className="py-3 px-3 text-center">
+                      <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${dep.statusColor}`}>
                         {dep.status}
                       </span>
                     </td>
-                    <td className="py-3 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewModalImg(dep.proof)}
-                        className="text-sky-600 hover:underline font-semibold flex items-center gap-1 ml-auto cursor-pointer"
-                      >
-                        <EyeIcon className="w-3.5 h-3.5" />
-                        <span>Lihat Bukti</span>
-                      </button>
+                    <td className="py-3 px-3 text-center">
+                      {dep.proof ? (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewModalImg(dep.proof)}
+                          className="text-sky-600 hover:underline font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <EyeIcon className="w-3.5 h-3.5" />
+                          <span>Lihat Bukti</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-stone-400">Otomatis Sistem</span>
+                      )}
                     </td>
                   </tr>
                 ))

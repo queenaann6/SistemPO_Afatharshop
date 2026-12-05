@@ -65,7 +65,7 @@ export default function LoginPage({
     } catch (error) {
       setValidationError(
         error?.status === 0
-          ? 'Server tidak dapat dihubungi. Pastikan backend berjalan agar data asli bisa dipakai.'
+          ? 'Tidak dapat terhubung ke sistem. Periksa koneksi internet Anda lalu coba lagi.'
           : error?.message || 'Login gagal. Periksa email dan password Anda.'
       );
     } finally {

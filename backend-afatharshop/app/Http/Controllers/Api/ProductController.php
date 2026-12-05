@@ -55,7 +55,8 @@ class ProductController extends Controller
             $query->where(function ($q) use ($s) {
                 $q->whereRaw('LOWER(name) LIKE ?', ["%{$s}%"])
                     ->orWhereRaw('LOWER(article_code) LIKE ?', ["%{$s}%"])
-                    ->orWhereRaw('LOWER(series) LIKE ?', ["%{$s}%"]);
+                    ->orWhereRaw('LOWER(series) LIKE ?', ["%{$s}%"])
+                    ->orWhereHas('category', fn ($cq) => $cq->whereRaw('LOWER(name) LIKE ?', ["%{$s}%"]));
             });
         }
 
@@ -405,7 +406,7 @@ class ProductController extends Controller
             'brand'              => $product->brand?->name,
             'brand_id'           => $product->brand_id,
             'brand_logo'         => $product->brand?->logo,
-            'category'           => $product->category?->name,
+            'category'           => $product->category?->name ?? '',
             'category_id'        => $product->category_id,
             'batch'              => $product->batch?->name,
             'po_batch_id'        => $product->po_batch_id,

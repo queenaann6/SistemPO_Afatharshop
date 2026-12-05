@@ -77,14 +77,14 @@ export default function FinanceMitraTab({
           <thead className="bg-gray-50 border-b border-gray-100">
             <tr>
               <th className={TH}>Nama / Kontak</th>
-              <th className={TH}>Level</th>
+              <th className={`${TH} text-center`}>Level</th>
               <th className={TH}>Kota</th>
               <th className={`${TH} text-right`}>Invoice</th>
               <th className={`${TH} text-right`}>Omzet</th>
               <th className={`${TH} text-right`}>Piutang</th>
               <th className={`${TH} text-right`}>Deposit</th>
-              <th className={TH}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -94,30 +94,30 @@ export default function FinanceMitraTab({
                   <button
                     type="button"
                     onClick={() => setMitraDetailId(m.id)}
-                    className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                   >
                     {m.name}
                   </button>
-                  <p className="text-[10px] text-gray-400">{m.email || ' — '}</p>
+                  <p className="text-[10px] text-gray-400">{m.email || '—'}</p>
                   <p className="text-[10px] text-gray-400">{m.phone}</p>
                 </td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   <Badge tone={levelTone(m.level)}>{m.level}</Badge>
                 </td>
-                <td className={TD}>{m.city || ' — '}</td>
-                <td className={`${TD} text-right`}>{m.invoiceCount}</td>
-                <td className={`${TD} text-right font-semibold`}>{rp(m.omzet)}</td>
-                <td className={`${TD} text-right ${m.outstanding > 0 ? 'text-rose-600 font-semibold' : 'text-gray-400'}`}>
+                <td className={TD}>{m.city || '—'}</td>
+                <td className={`${TD} text-right tabular-nums`}>{m.invoiceCount}</td>
+                <td className={`${TD} text-right font-semibold whitespace-nowrap tabular-nums`}>{rp(m.omzet)}</td>
+                <td className={`${TD} text-right whitespace-nowrap tabular-nums ${m.outstanding > 0 ? 'text-rose-600 font-semibold' : 'text-gray-400'}`}>
                   {rp(m.outstanding)}
                 </td>
-                <td className={`${TD} text-right`}>{rp(m.deposit)}</td>
-                <td className={TD}>
+                <td className={`${TD} text-right whitespace-nowrap tabular-nums`}>{rp(m.deposit)}</td>
+                <td className={`${TD} text-center`}>
                   <Badge tone={m.active ? 'emerald' : 'amber'}>
                     {m.active ? 'Aktif' : 'Menunggu ACC'}
                   </Badge>
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5">
                     <Button
                       size="xs"
                       variant="outline"

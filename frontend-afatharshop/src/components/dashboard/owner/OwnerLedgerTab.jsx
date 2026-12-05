@@ -81,8 +81,8 @@ export default function OwnerLedgerTab({
               <th className={`${TH} text-right`}>Nominal</th>
               <th className={TH}>Bank</th>
               <th className={TH}>Oleh</th>
-              <th className={TH}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -99,15 +99,15 @@ export default function OwnerLedgerTab({
                   </p>
                 </td>
                 <td
-                  className={`${TD} text-right font-bold ${
+                  className={`${TD} text-right font-bold whitespace-nowrap tabular-nums ${
                     l.direction === 'in' ? 'text-emerald-700' : 'text-rose-600'
                   }`}
                 >
-                  {l.direction === 'in' ? '+' : '−'} {rp(l.nominal)}
+                  {l.direction === 'in' ? `+${rp(l.nominal)}` : rp(-Math.abs(Number(l.nominal || 0)))}
                 </td>
                 <td className={TD}>{l.bank || '—'}</td>
                 <td className={TD}>{l.by || '—'}</td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   <Badge
                     tone={
                       l.status === PAY.ACC || l.status === 'Transfer'
@@ -120,7 +120,7 @@ export default function OwnerLedgerTab({
                     {l.status || '—'}
                   </Badge>
                 </td>
-                <td className={`${TD} text-right`}>
+                <td className={`${TD} text-center`}>
                   <Button
                     size="xs"
                     variant="dangerOutline"

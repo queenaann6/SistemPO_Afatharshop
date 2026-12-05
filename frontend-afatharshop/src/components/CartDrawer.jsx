@@ -1,6 +1,7 @@
 import React from 'react';
 import { XIcon, CartIcon, ShieldCheckIcon } from './Icons';
 import { dpPercentFor } from '../utils/terminScheme';
+import { formatRupiah } from '../utils/formatRupiah';
 
 export default function CartDrawer({
   isOpen,
@@ -11,14 +12,6 @@ export default function CartDrawer({
   onCheckout
 }) {
   if (!isOpen) return null;
-
-  const formatRupiah = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0
-    }).format(val).replace('IDR', 'Rp');
-  };
 
   const totalBookingDP = cartItems.reduce((acc, item) => acc + (item.bookingAmount || 0), 0);
   const totalRemaining = cartItems.reduce((acc, item) => acc + (item.remainingAmount || 0), 0);
@@ -74,15 +67,15 @@ export default function CartDrawer({
                     alt={item.title}
                     className="w-16 h-20 object-cover rounded-lg bg-stone-200 shrink-0"
                   />
-                  <div className="flex-1 flex flex-col justify-between text-xs">
+                  <div className="flex-1 min-w-0 flex flex-col justify-between text-xs">
                     <div>
-                      <div className="flex justify-between items-start">
-                        <span className="text-[10px] font-bold text-stone-400 uppercase">
+                      <div className="flex justify-between items-start gap-2">
+                        <span className="text-[10px] font-bold text-stone-400 uppercase truncate">
                           {item.brand}
                         </span>
                         <button
                           onClick={() => onRemoveItem(idx)}
-                          className="text-stone-400 hover:text-red-600 p-0.5 cursor-pointer"
+                          className="text-stone-400 hover:text-red-600 p-0.5 cursor-pointer shrink-0"
                         >
                           <XIcon className="w-3.5 h-3.5" />
                         </button>
@@ -91,16 +84,16 @@ export default function CartDrawer({
                       <p className="text-[11px] text-stone-500 mt-0.5">
                         Warna: {item.selectedColor} | Size: {item.selectedSize}
                       </p>
-                      <span className="text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.2 rounded font-semibold inline-block mt-1">
+                      <span className="text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-semibold inline-block mt-1">
                         {item.orderType === 'dp' ? `Skema DP ${dpPercentFor(item)}%` : 'Lunas'}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between mt-2 pt-1 border-t border-stone-200">
-                      <span className="font-bold text-red-600">
+                      <span className="font-bold text-red-600 whitespace-nowrap tabular-nums">
                         {formatRupiah(item.bookingAmount)}
                       </span>
-                      <span className="text-stone-500 font-medium">Qty: {item.qty}</span>
+                      <span className="text-stone-500 font-medium whitespace-nowrap">Qty: {item.qty}</span>
                     </div>
                   </div>
                 </div>
@@ -112,18 +105,18 @@ export default function CartDrawer({
           {cartItems.length > 0 && (
             <div className="p-4 bg-stone-50 border-t border-stone-200 space-y-3">
               <div className="space-y-1.5 text-xs text-stone-600">
-                <div className="flex justify-between">
+                <div className="flex justify-between items-center gap-2">
                   <span>Total Nilai Pesanan PO:</span>
-                  <span className="font-semibold text-stone-900">{formatRupiah(grandTotal)}</span>
+                  <span className="font-semibold text-stone-900 whitespace-nowrap tabular-nums">{formatRupiah(grandTotal)}</span>
                 </div>
-                <div className="flex justify-between text-amber-900 font-semibold">
+                <div className="flex justify-between items-center gap-2 text-amber-900 font-semibold">
                   <span>Total Tagihan DP Sekarang:</span>
-                  <span className="text-sm font-bold text-red-600">{formatRupiah(totalBookingDP)}</span>
+                  <span className="text-sm font-bold text-red-600 whitespace-nowrap tabular-nums">{formatRupiah(totalBookingDP)}</span>
                 </div>
                 {totalRemaining > 0 && (
-                  <div className="flex justify-between text-[11px] text-stone-500">
+                  <div className="flex justify-between items-center gap-2 text-[11px] text-stone-500">
                     <span>Sisa Pelunasan (Saat Siap Kirim):</span>
-                    <span>{formatRupiah(totalRemaining)}</span>
+                    <span className="whitespace-nowrap tabular-nums">{formatRupiah(totalRemaining)}</span>
                   </div>
                 )}
               </div>
@@ -132,7 +125,7 @@ export default function CartDrawer({
                 onClick={onCheckout}
                 className="w-full bg-[#6B1416] hover:bg-[#520C0E] text-white font-bold text-xs sm:text-sm py-3 rounded-xl shadow-md transition cursor-pointer flex items-center justify-center gap-2"
               >
-                <span>Proses Pemesanan PO ({formatRupiah(totalBookingDP)})</span>
+                <span className="whitespace-nowrap">Proses Pemesanan PO ({formatRupiah(totalBookingDP)})</span>
               </button>
 
               <div className="flex items-center justify-center gap-1.5 text-[10px] text-stone-500">

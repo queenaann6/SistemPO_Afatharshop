@@ -12,12 +12,10 @@ import InvoiceModal from '../../InvoiceModal';
 import { openInvoicePrintTab } from '../../../utils/printInvoice';
 import api, { mediaUrl } from '../../../services/api';
 import { formatDisplayDate } from '../../../services/adapters';
+import { formatRupiah } from '../../../utils/formatRupiah';
 
 // Helper format Rupiah rapi standar Indonesia
-export const formatRp = (val) => {
-  const num = Math.round(Number(val) || 0);
-  return `Rp ${num.toLocaleString('id-ID')}`;
-};
+export const formatRp = formatRupiah;
 
 export default function MitraBillsTab({ orders = [], currentUser, adminBankAccounts = [], onUploadPayment, onPayWithDeposit }) {
   const initialBills = [];
@@ -55,6 +53,42 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
         order.stage === 'baru' ||
         String(order.status || '').toLowerCase().includes('menunggu acc');
 
+      // Tagihan ongkir berdiri sendiri: langsung muncul begitu Finance menginput
+      // ongkir (order.ongkir > 0) dan belum dilunasi, sehingga bisa langsung
+      // di-upload bukti transfernya tanpa menunggu termin lain.
+      const pushOngkirBill = () => {
+        const ongkirNominal = Number(order.ongkir || 0);
+        const ongkirIsAcc =
+          order.ongkirStatus === 'ACC' ||
+          order.ongkirStatus === 'acc' ||
+          order.ongkirStatus === 'Terbukti' ||
+          isFullySettled;
+        if (!(ongkirNominal > 0 && !ongkirIsAcc)) return;
+        let status = 'Belum Bayar';
+        const ongStLower = String(order.ongkirStatus || '').toLowerCase();
+        const isOngRejected = ongStLower.includes('tolak') || ongStLower.includes('reject');
+        const isOngWaiting = ongStLower.includes('menunggu') || ongStLower.includes('pending');
+        if (isOngRejected) {
+          status = 'Ditolak Finance (Upload Ulang)';
+        } else if (isOngWaiting || order.ongkirProof) {
+          status = 'Menunggu Verifikasi Finance';
+        }
+        derived.push({
+          id: `bill-ongkir-${orderNo}`,
+          orderNo,
+          title: `ONGKIR — ${order.title || orderNo}`,
+          amount: ongkirNominal,
+          status,
+          dueDate: order.date || '-',
+          notes: order.shippingNote || '-',
+          proof: order.ongkirProof || null,
+          bank: order.ongkirBank || '',
+          paidDate: order.ongkirDate || '',
+          billType: 'ongkir',
+          order
+        });
+      };
+
       // === Tagihan dari cicilan invoice backend (mengikuti termin katalog:
       // 2x DP+Pelunasan atau 3x DP+Cicilan+Pelunasan). ===
       const stages = Array.isArray(order.paymentStages) ? order.paymentStages : [];
@@ -70,7 +104,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
 
           const isFirst = sIdx === 0;
           const isLast = sIdx === stages.length - 1;
-          const billAmount = isLast ? amount + (ongkirSettled ? 0 : ongkirNominal) : amount;
+          const billAmount = amount;
 
           const stLower = st.toLowerCase();
           const isStgRejected = stLower.includes('tolak') || stLower.includes('reject');
@@ -105,6 +139,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
             order
           });
         });
+        pushOngkirBill();
         return;
       }
 
@@ -186,37 +221,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
       }
 
       // 3. Tagihan Ongkir (jika ada ongkir tersendiri belum lunas)
-      const ongkirNominal = Number(order.ongkir || 0);
-      const ongkirIsAcc =
-        order.ongkirStatus === 'ACC' ||
-        order.ongkirStatus === 'acc' ||
-        order.ongkirStatus === 'Terbukti' ||
-        isFullySettled;
-      if (ongkirNominal > 0 && !ongkirIsAcc) {
-        let status = 'Belum Bayar';
-        const ongStLower = String(order.ongkirStatus || '').toLowerCase();
-        const isOngRejected = ongStLower.includes('tolak') || ongStLower.includes('reject');
-        const isOngWaiting = ongStLower.includes('menunggu') || ongStLower.includes('pending');
-        if (isOngRejected) {
-          status = 'Ditolak Finance (Upload Ulang)';
-        } else if (isOngWaiting || order.ongkirProof) {
-          status = 'Menunggu Verifikasi Finance';
-        }
-        derived.push({
-          id: `bill-ongkir-${orderNo}`,
-          orderNo,
-          title: `ONGKIR — ${order.title || orderNo}`,
-          amount: ongkirNominal,
-          status,
-          dueDate: order.date || '-',
-          notes: order.shippingNote || '-',
-          proof: order.ongkirProof || null,
-          bank: order.ongkirBank || '',
-          paidDate: order.ongkirDate || '',
-          billType: 'ongkir',
-          order
-        });
-      }
+      pushOngkirBill();
     });
 
     return derived;
@@ -376,7 +381,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
         setSelectedPayBill(null);
       }, 2000);
     } catch (err) {
-      setPayError(err?.message || 'Pelunasan via deposit gagal dikirim ke server.');
+      setPayError(err?.message || 'Pelunasan via deposit gagal diproses.');
     } finally {
       setPaySubmitting(false);
     }
@@ -646,21 +651,21 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
               <th className="py-3 px-3 text-center">Status</th>
               <th className="py-3 px-3">Jatuh Tempo</th>
               <th className="py-3 px-3">Catatan</th>
-              <th className="py-3 px-3 text-right">Aksi</th>
+              <th className="py-3 px-3 text-center">Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100 text-stone-700">
             {filteredBills.map((bill, index) => (
               <tr key={bill.id} className="hover:bg-stone-50/60 transition">
-                <td className="py-3.5 px-3 font-semibold text-stone-400">{index + 1}</td>
-                <td className="py-3.5 px-3 font-mono font-medium text-stone-600">{bill.orderNo}</td>
+                <td className="py-3.5 px-3 font-semibold text-stone-400 tabular-nums">{index + 1}</td>
+                <td className="py-3.5 px-3 font-mono font-medium text-stone-600 whitespace-nowrap">{bill.orderNo}</td>
                 <td className="py-3.5 px-3 font-semibold text-stone-800">{bill.title}</td>
                 <td className="py-3.5 px-3 font-bold text-stone-900 text-right tabular-nums whitespace-nowrap">
                   {formatRp(bill.amount)}
                 </td>
                 <td className="py-3.5 px-3 text-center">
                   <span
-                    className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                    className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${
                       bill.status === 'Belum Bayar'
                         ? 'bg-rose-100 text-rose-700'
                         : 'bg-amber-100 text-amber-800'
@@ -671,8 +676,8 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                 </td>
                 <td className="py-3.5 px-3 text-stone-600 whitespace-nowrap">{bill.dueDate}</td>
                 <td className="py-3.5 px-3 text-stone-400">{bill.notes}</td>
-                <td className="py-3.5 px-3 text-right">
-                  <div className="flex items-center justify-end gap-1.5">
+                <td className="py-3.5 px-3 text-center">
+                  <div className="flex items-center justify-center gap-1.5">
                     <button
                       onClick={() => handlePrintBillInvoice(bill)}
                       title={`Cetak Invoice ${bill.orderNo} (Buka Tab)`}
@@ -928,7 +933,7 @@ export default function MitraBillsTab({ orders = [], currentUser, adminBankAccou
                         disabled={paySubmitting}
                         className="px-5 py-2 bg-[#6B1416] hover:bg-[#520C0E] disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-xs transition cursor-pointer"
                       >
-                        {paySubmitting ? 'Mengirim ke server...' : 'Kirim Bukti Pembayaran'}
+                        {paySubmitting ? 'Mengirim...' : 'Kirim Bukti Pembayaran'}
                       </button>
                     </div>
                   </form>

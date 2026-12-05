@@ -393,7 +393,7 @@ export default function Header({
                             </span>
                           </div>
                           {currentUser?.roleId === 'mitra' && (
-                            <p className="text-emerald-400 font-semibold text-xs mt-1">
+                            <p className="text-emerald-400 font-semibold text-xs mt-1 whitespace-nowrap tabular-nums">
                               Saldo: {currentUser?.balance || 'Rp 0'}
                             </p>
                           )}
@@ -403,7 +403,7 @@ export default function Header({
                       {/* 2. Total Tagihan Ribbon (Soft pink / light red background) - Khusus Mitra */}
                       {currentUser?.roleId === 'mitra' && (
                         <div className="bg-[#FFF1F2] border-y border-rose-100/80 py-2.5 px-4 text-center">
-                          <p className="text-rose-600 font-semibold text-xs tracking-wide">
+                          <p className="text-rose-600 font-semibold text-xs tracking-wide whitespace-nowrap tabular-nums">
                             Total Tagihan: {currentUser?.totalBill || 'Rp 0'}
                           </p>
                         </div>

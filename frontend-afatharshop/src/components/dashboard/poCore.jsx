@@ -16,6 +16,7 @@ import {
   formatShippingLabelText,
   openShippingLabelsPrintTab
 } from '../../utils/printShippingLabel';
+import { formatRupiah } from '../../utils/formatRupiah';
 
 /* ============================================================================
    PO CORE — model status, helper, komponen UI, shell & data demo
@@ -27,9 +28,12 @@ import {
 export const uid = (prefix = 'id') =>
   `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-export const rp = (n) => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
-export const num = (n) => Number(n || 0);
-export const pct = (n) => `${Math.round(Number(n || 0))}%`;
+export const rp = formatRupiah;
+export const num = (n) => {
+  const v = Number(n);
+  return Number.isFinite(v) ? v : 0;
+};
+export const pct = (n) => `${Math.round(num(n))}%`;
 
 export const isBrandMatch = (a, b) => {
   if (!a || !b) return false;
@@ -419,31 +423,189 @@ export const addressText = (o) => {
     .join(', ');
 };
 
+export const isPlaceholderCourier = (name) => {
+  const s = String(name || '').trim().toLowerCase();
+  return !s || s === '-' || s === '—' || s.includes('ditentukan sebelum') || s.includes('pilih ekspedisi');
+};
+
+export const syncCourierOptions = (couriers = [], extras = []) => {
+  const seen = new Set();
+  const options = [];
+  const push = (name) => {
+    const clean = String(name || '').trim();
+    if (isPlaceholderCourier(clean)) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push(clean);
+  };
+  (couriers || []).filter((c) => c && c.active !== false).forEach((c) => push(c.name));
+  (extras || []).forEach(push);
+  return options;
+};
+
 export const splitAddressGroups = (o) => {
   const map = new Map();
-  (o?._projectMeta?.items || []).forEach((item) => {
+  (o?._projectMeta?.items || o?.items || []).forEach((item) => {
     (item.splits || []).forEach((sp) => {
       const key = String(sp.address?.id ?? sp.address?.recipient ?? sp.id);
-      if (!map.has(key)) map.set(key, { address: sp.address, courier: sp.courier || null, rows: [] });
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          address: sp.address,
+          courier: sp.courier || null,
+          resi: sp.resi || '',
+          ongkir: num(sp.ongkir ?? sp.shipping_cost),
+          weight: num(sp.weight ?? sp.weight_kg),
+          shippingNote: sp.shipping_note || sp.shippingNote || '',
+          senderName: sp.senderName || sp.sender_name || '',
+          senderPhone: sp.senderPhone || sp.sender_phone || '',
+          senderNotes: sp.senderNotes || sp.sender_notes || '',
+          rows: []
+        });
+      }
       const group = map.get(key);
       group.rows.push({ item, split: sp });
       if (sp.courier) group.courier = sp.courier;
+      if (sp.resi) group.resi = sp.resi;
+      if (num(sp.ongkir ?? sp.shipping_cost) > 0) group.ongkir = num(sp.ongkir ?? sp.shipping_cost);
+      if (num(sp.weight ?? sp.weight_kg) > 0) group.weight = num(sp.weight ?? sp.weight_kg);
+      if (sp.shipping_note || sp.shippingNote) group.shippingNote = sp.shipping_note || sp.shippingNote;
+      if (sp.senderName || sp.sender_name) group.senderName = sp.senderName || sp.sender_name;
+      if (sp.senderPhone || sp.sender_phone) group.senderPhone = sp.senderPhone || sp.sender_phone;
+      if (sp.senderNotes || sp.sender_notes) group.senderNotes = sp.senderNotes || sp.sender_notes;
     });
   });
   return [...map.values()];
 };
 
+export const orderShippingTargets = (o) => {
+  if (!o) return [];
+  const splitGroups = splitAddressGroups(o);
+  const orderItems = o?._projectMeta?.items || o?.items || [];
+  const mainRemainder = orderItems
+    .map((item) => {
+      const allocated = (item.splits || []).reduce((sum, sp) => sum + num(sp.qty), 0);
+      const rem = Math.max(0, Math.max(1, num(item.qty)) - allocated);
+      return rem > 0 ? { item, qty: rem } : null;
+    })
+    .filter(Boolean);
+
+  const mainRecipient = o.addressObject?.recipient || (typeof o.address === 'object' ? o.address?.recipient : '') || o.mitraName || 'Mitra';
+  const mainPhone = o.addressObject?.phone || (typeof o.address === 'object' ? o.address?.phone : '') || o.phone || '';
+  const mainAddr = o.addressObject?.address || addressText(o) || '—';
+
+  if (splitGroups.length === 0) {
+    return [
+      {
+        key: '__main__',
+        isSplit: false,
+        labelTitle: 'Alamat Utama',
+        recipient: mainRecipient,
+        phone: mainPhone,
+        addressText: mainAddr,
+        senderName: o.senderName || o.mitraName || '',
+        senderPhone: o.senderPhone || o.phone || '',
+        senderNotes: o.senderNotes || '',
+        qtyTotal: Math.max(1, num(o.qty)),
+        courierName: isPlaceholderCourier(o.ekspedisi) ? '' : o.ekspedisi,
+        ongkir: num(o.ongkir),
+        weight: num(o.weight),
+        shippingNote: o.shippingNote || '',
+        resi: o.resi || ''
+      }
+    ];
+  }
+
+  const splitSumOngkir = splitGroups.reduce((sum, g) => sum + num(g.ongkir), 0);
+  const targets = splitGroups.map((g, idx) => {
+    const addr = g.address || {};
+    const addrLine =
+      addr.address ||
+      [addr.street, addr.subdistrict, addr.district, addr.city, addr.province, addr.postalCode].filter(Boolean).join(', ') ||
+      '—';
+    const cName = g.courier?.name || '';
+    return {
+      key: g.key,
+      isSplit: true,
+      labelTitle: `Alamat Split #${idx + 1}`,
+      recipient: addr.recipient || addr.name || mainRecipient,
+      phone: addr.phone || mainPhone,
+      addressText: addrLine,
+      senderName: g.senderName || o.senderName || o.mitraName || '',
+      senderPhone: g.senderPhone || o.senderPhone || o.phone || '',
+      senderNotes: g.senderNotes || o.senderNotes || '',
+      qtyTotal: g.rows.reduce((sum, r) => sum + num(r.split?.qty), 0),
+      rows: g.rows,
+      courierName: isPlaceholderCourier(cName) ? '' : cName,
+      ongkir: num(g.ongkir),
+      weight: num(g.weight),
+      shippingNote: g.shippingNote || '',
+      resi: g.resi || ''
+    };
+  });
+
+  if (mainRemainder.length > 0) {
+    const remOngkir = Math.max(0, num(o.ongkir) - splitSumOngkir);
+    targets.unshift({
+      key: '__main__',
+      isSplit: false,
+      isRemainder: true,
+      labelTitle: 'Alamat Utama (Sisa Qty)',
+      recipient: mainRecipient,
+      phone: mainPhone,
+      addressText: mainAddr,
+      senderName: o.senderName || o.mitraName || '',
+      senderPhone: o.senderPhone || o.phone || '',
+      senderNotes: o.senderNotes || '',
+      qtyTotal: mainRemainder.reduce((sum, r) => sum + num(r.qty), 0),
+      courierName: isPlaceholderCourier(o.ekspedisi) ? '' : o.ekspedisi,
+      ongkir: remOngkir,
+      weight: 0,
+      shippingNote: '',
+      resi: o.resi || ''
+    });
+  }
+
+  return targets;
+};
+
 export const effectiveProd = (o) => {
-  if (o?.productionStatus === PROD.READY || o?.readyAt) return PROD.READY;
+  if (o?.productionStatus === PROD.READY) return PROD.READY;
+  if (!o?.productionStatus && o?.readyAt) return PROD.READY;
   if (o?.productionStatus === PROD.RUN || o?.status === 'Produksi' || o?.status === 'Dalam Produksi') return PROD.RUN;
   if (o?.productionStatus === PROD.QUEUE) return PROD.QUEUE;
   return o?.productionStatus || PROD.QUEUE;
 };
 
+export const buildOngkirModalState = (order) => {
+  const targets = orderShippingTargets(order);
+  const byTarget = {};
+  targets.forEach((t) => {
+    byTarget[t.key] = {
+      ekspedisi: t.courierName || (!isPlaceholderCourier(order?.ekspedisi) ? order.ekspedisi : ''),
+      ongkir: t.ongkir > 0 ? String(t.ongkir) : '',
+      weight: t.weight > 0 ? String(t.weight) : '',
+      note: t.shippingNote || ''
+    };
+  });
+  return {
+    order,
+    form: {
+      selectedKeys: targets.map((t) => t.key),
+      byTarget,
+      ekspedisi: !isPlaceholderCourier(order?.ekspedisi) ? order.ekspedisi : (targets[0]?.courierName || ''),
+      ongkir: num(order?.ongkir) > 0 ? String(num(order.ongkir)) : '',
+      weight: num(order?.weight) > 0 ? String(num(order.weight)) : '',
+      note: order?.shippingNote || ''
+    }
+  };
+};
+
 export const hasConfirmedAddress = (o) => {
   if (!o) return false;
   if (o.addressConfirmed || o.addressSubmitted) return true;
-  if (num(o.ongkir) > 0 && hasAddress(o)) return true;
+  if (num(o.ongkir) > 0 && (hasAddress(o) || splitAddressGroups(o).length > 0)) return true;
   return false;
 };
 /**
@@ -465,6 +627,12 @@ export const orderPatchToServer = (patch = {}) => {
   put('ready_at', patch.readyAt);
   put('courier_name', patch.ekspedisi ?? patch.courier_name);
   put('tracking_number', patch.resi ?? patch.tracking_number);
+  if (patch.splitResis && typeof patch.splitResis === 'object' && Object.keys(patch.splitResis).length > 0) {
+    body.split_resis = patch.splitResis;
+  }
+  if (patch.splitShippings && typeof patch.splitShippings === 'object' && Object.keys(patch.splitShippings).length > 0) {
+    body.split_shippings = patch.splitShippings;
+  }
   put('shipping_cost', patch.ongkir);
   put('weight_kg', patch.weight !== undefined && patch.weight !== '' ? parseFloat(String(patch.weight).replace(/[^\d.]/g, '')) || 0 : undefined);
   if (patch.shippingNote !== undefined) body.shipping_note = patch.shippingNote ?? '';
@@ -536,11 +704,15 @@ export const orderStage = (o) => {
 export const orderValue = (o) => num(o?.subtotal);
 export const orderPaid = (o) =>
   (isPaid(o?.dpStatus) ? num(o?.dpNominal) : 0) +
-  (o?.hasDp2 && isPaid(o?.dp2Status) ? num(o?.dp2Nominal) : 0) +
+  ((o?.hasDp2 || num(o?.dp2Nominal) > 0) && isPaid(o?.dp2Status) ? num(o?.dp2Nominal) : 0) +
   (isPaid(o?.pelunasanStatus) ? num(o?.pelunasanNominal) : 0) +
   (isPaid(o?.ongkirStatus) ? num(o?.ongkir) : 0);
-export const orderOutstanding = (o) =>
-  Math.max(0, orderValue(o) + num(o?.ongkir) - orderPaid(o));
+export const orderOutstanding = (o) => {
+  if (!o || o.deletedAt || o.marketingStatus === MKT.TOLAK) return 0;
+  const statusLower = String(o.status || '').toLowerCase();
+  if (statusLower === 'batal' || statusLower === 'dibatalkan' || statusLower === 'ditolak') return 0;
+  return Math.max(0, orderValue(o) + num(o?.ongkir) - orderPaid(o));
+};
 
 export const nextAction = (o) => {
   const st = orderStage(o);
@@ -550,7 +722,7 @@ export const nextAction = (o) => {
     return o.dpStatus === PAY.MENUNGGU
       ? { who: 'Finance', label: 'Verifikasi bukti DP', tone: 'blue' }
       : { who: 'Mitra', label: 'Bayar DP', tone: 'blue' };
-  if (st === 'produksi') return { who: 'Purchasing', label: 'Update produksi → Set Ready', tone: 'violet' };
+  if (st === 'produksi') return { who: 'Purchasing / Finance', label: 'Update produksi → Set Ready', tone: 'violet' };
   if (st === 'alamat') return { who: 'Mitra', label: 'Lengkapi & konfirmasi alamat', tone: 'cyan' };
   if (st === 'ongkir') return { who: 'Finance', label: 'Input ongkir & ekspedisi', tone: 'orange' };
   if (st === 'pelunasan') {
@@ -559,6 +731,11 @@ export const nextAction = (o) => {
     }
     if (o.hasDp2 && !isPaid(o.dp2Status)) {
       return { who: 'Mitra', label: 'Bayar DP 2 / Cicilan', tone: 'indigo' };
+    }
+    if (isPaid(o.pelunasanStatus) && !isPaid(o.ongkirStatus) && num(o.ongkir) > 0) {
+      return o.ongkirStatus === PAY.MENUNGGU
+        ? { who: 'Finance', label: 'Verifikasi bukti ongkir', tone: 'orange' }
+        : { who: 'Mitra', label: 'Bayar ongkir', tone: 'orange' };
     }
     return o.pelunasanStatus === PAY.MENUNGGU
       ? { who: 'Finance', label: 'Verifikasi bukti pelunasan + ongkir', tone: 'indigo' }
@@ -618,8 +795,8 @@ export const orderTimeline = (o) => {
       key: 'ready',
       label: 'Ready',
       at: o.readyAt,
-      state: o.readyAt ? 'done' : reached('alamat') ? 'done' : reached('produksi') ? 'active' : 'pending',
-      note: o.readyAt ? 'Mitra dinotifikasi' : ''
+      state: effectiveProd(o) === PROD.READY ? 'done' : reached('produksi') ? 'active' : 'pending',
+      note: effectiveProd(o) === PROD.READY ? 'Mitra dinotifikasi' : ''
     },
     {
       key: 'alamat',
@@ -635,6 +812,24 @@ export const orderTimeline = (o) => {
       state: num(o.ongkir) ? 'done' : reached('ongkir') ? 'active' : 'pending',
       note: num(o.ongkir) ? `${o.ekspedisi || 'Ekspedisi'} · ${rp(o.ongkir)}` : ''
     },
+    ...(o.hasDp2
+      ? [
+          {
+            key: 'dp2',
+            label: 'DP 2 / Cicilan',
+            at: o.dp2VerifiedAt,
+            state:
+              o.dp2Status === PAY.TOLAK
+                ? 'reject'
+                : isPaid(o.dp2Status)
+                ? 'done'
+                : reached('pelunasan') || isPaid(o.dpStatus)
+                ? 'active'
+                : 'pending',
+            note: `${rp(o.dp2Nominal)} · ${o.dp2Status || PAY.BELUM}`
+          }
+        ]
+      : []),
     {
       key: 'pelunasan',
       label: 'Pelunasan',
@@ -820,6 +1015,23 @@ export const buildWA = (kind, order, ctx = {}) => {
   const footer = `\n\nTransfer hanya ke rekening resmi:\n${bankLines}\n\nTerima kasih 🙏\n${sender}`;
 
   const head = `Assalamu'alaikum Kak ${order?.mitraName || 'Mitra'} (${order?.level || 'Mitra'}),`;
+  const hasDp2 = Boolean(order?.hasDp2) || Number(order?.dp2Nominal || 0) > 0;
+  const dpUnpaid = !isPaid(order?.dpStatus);
+  const dp2Unpaid = hasDp2 && !isPaid(order?.dp2Status);
+  const pelunasanUnpaid = !isPaid(order?.pelunasanStatus);
+  const ongkirAmount = num(order?.ongkir);
+  const ongkirUnpaid = ongkirAmount > 0 && !isPaid(order?.ongkirStatus);
+  const dp2Line = hasDp2 ? `• DP 2 / Cicilan: ${rp(order.dp2Nominal)} (${order.dp2Status || 'Belum Bayar'})\n` : '';
+  const ongkirOnlyMessage =
+    `${head}\n\nTagihan ongkos kirim pesanan *${order.invoice}*:\n\n` +
+    `📦 ${order.produk} — ${order.variant} (${order.qty} pcs)\n` +
+    `🚚 Ekspedisi: ${order.ekspedisi || '-'}\n` +
+    (order.weight ? `⚖️ Berat/koli: ${order.weight} kg\n` : '') +
+    `💰 Ongkir: *${rp(ongkirAmount)}* (${order.ongkirStatus || 'Belum'})\n` +
+    (order.shippingNote ? `📝 ${order.shippingNote}\n` : '') +
+    `\nTotal sisa tagihan: *${rp(orderOutstanding(order))}*\n\n` +
+    `Mohon selesaikan pembayaran ongkos kirim di dashboard mitra agar pesanan dapat segera dikirim.` +
+    footer;
 
   if (kind === 'dp') {
     return (
@@ -838,21 +1050,52 @@ export const buildWA = (kind, order, ctx = {}) => {
       footer
     );
   }
-  if (kind === 'ongkir') {
+  if (kind === 'ongkir' || kind === 'ongkir_tagihan') {
+    if (!dp2Unpaid && !pelunasanUnpaid && ongkirUnpaid) {
+      return ongkirOnlyMessage;
+    }
+    const unpaidLines = [];
+    if (dp2Unpaid) unpaidLines.push(`• DP 2 / Cicilan: *${rp(order.dp2Nominal)}* (${order.dp2Status || 'Belum Bayar'})`);
+    if (pelunasanUnpaid) unpaidLines.push(`• Pelunasan: *${rp(order.pelunasanNominal)}* (${order.pelunasanStatus || 'Belum Bayar'})`);
     return (
       `${head}\n\nOngkir pesanan *${order.invoice}* sudah dihitung:\n\n` +
       `🚚 Ekspedisi: ${order.ekspedisi || '-'}\n📦 Berat/koli: ${order.weight ? `${order.weight} kg` : '-'}\n` +
-      `💰 Ongkir: *${rp(order.ongkir)}*\n${order.shippingNote ? `📝 ${order.shippingNote}\n` : ''}\n` +
-      `Sisa pelunasan: *${rp(order.pelunasanNominal)}* (${order.pelunasanStatus})\n\n` +
-      `Silakan selesaikan pembayaran pelunasan & ongkir di dashboard mitra.` +
+      `💰 Ongkir: *${rp(ongkirAmount)}* (${order.ongkirStatus || 'Belum'})\n${order.shippingNote ? `📝 ${order.shippingNote}\n` : ''}` +
+      (unpaidLines.length ? `\n${unpaidLines.join('\n')}\n` : '') +
+      `\nTotal sisa tagihan: *${rp(orderOutstanding(order))}*\n\n` +
+      `Silakan selesaikan pembayaran yang belum lunas di dashboard mitra.` +
       footer
     );
   }
   if (kind === 'pelunasan') {
+    if (!dp2Unpaid && !pelunasanUnpaid) {
+      if (ongkirUnpaid) {
+        return ongkirOnlyMessage;
+      }
+      if (!dpUnpaid) {
+        return (
+          `${head}\n\nRingkasan tagihan pesanan *${order.invoice}*:\n\n` +
+          `📦 ${order.produk} — ${order.variant} (${order.qty} pcs)\n` +
+          `💰 Nilai: ${rp(order.subtotal)}\n` +
+          `• DP: ${rp(order.dpNominal)} (${order.dpStatus})\n` +
+          dp2Line +
+          `• Pelunasan: ${rp(order.pelunasanNominal)} (${order.pelunasanStatus})\n` +
+          `• Ongkir: ${rp(order.ongkir)} (${order.ongkirStatus})\n\n` +
+          `Total sisa tagihan: *${rp(orderOutstanding(order))}*` +
+          footer
+        );
+      }
+    }
+    const detailLines = [];
+    if (dpUnpaid) detailLines.push(`• DP: *${rp(order.dpNominal)}* (${order.dpStatus || 'Belum'})`);
+    if (dp2Unpaid) detailLines.push(`• DP 2 / Cicilan: *${rp(order.dp2Nominal)}* (${order.dp2Status || 'Belum Bayar'})`);
+    if (pelunasanUnpaid) detailLines.push(`💰 Pelunasan: *${rp(order.pelunasanNominal)}* (${order.pelunasanStatus || 'Belum'})`);
+    if (ongkirAmount > 0) detailLines.push(`🚚 Ongkir: ${rp(ongkirAmount)} (${order.ongkirStatus || 'Belum'})`);
     return (
       `${head}\n\nTagihan pelunasan pesanan *${order.invoice}*:\n\n` +
-      `📦 ${order.produk} — ${order.variant} (${order.qty} pcs)\n💰 Pelunasan: *${rp(order.pelunasanNominal)}*\n` +
-      `🚚 Ongkir: ${rp(order.ongkir)} (${order.ongkirStatus})\n\n` +
+      `📦 ${order.produk} — ${order.variant} (${order.qty} pcs)\n` +
+      `${detailLines.join('\n')}\n\n` +
+      `Total sisa tagihan: *${rp(orderOutstanding(order))}*\n\n` +
       `Mohon selesaikan pembayaran agar pesanan dapat segera dikirim.` +
       footer
     );
@@ -861,7 +1104,7 @@ export const buildWA = (kind, order, ctx = {}) => {
     return (
       `${head}\n\nPesanan *${order.invoice}* sudah kami kirimkan 🚚\n\n` +
       `🚚 Ekspedisi: ${order.ekspedisi || '-'}\n🔖 No. Resi: *${order.resi || '-'}*\n📅 Tanggal kirim: ${fmtDate(order.shippedAt)}\n\n` +
-      `Silakan pantau resi dan konfirmasi "Diterima" di dashboard mitra setelah barang sampai.` +
+      `Silakan pantau resi manual dan konfirmasi "Diterima" ke Admin setelah barang sampai.` +
       footer
     );
   }
@@ -883,6 +1126,7 @@ export const buildWA = (kind, order, ctx = {}) => {
     `📦 ${order.produk} — ${order.variant} (${order.qty} pcs)\n` +
     `💰 Nilai: ${rp(order.subtotal)}\n` +
     `• DP: ${rp(order.dpNominal)} (${order.dpStatus})\n` +
+    dp2Line +
     `• Pelunasan: ${rp(order.pelunasanNominal)} (${order.pelunasanStatus})\n` +
     `• Ongkir: ${rp(order.ongkir)} (${order.ongkirStatus})\n\n` +
     `Total sisa tagihan: *${rp(orderOutstanding(order))}*` +
@@ -918,8 +1162,8 @@ const proofSvg = (title, amount) =>
     </svg>`
   );
 
-export const SAMPLE_PROOF = proofSvg('DP Pesanan PO', 'Rp341.250');
-export const SAMPLE_PROOF_2 = proofSvg('Pelunasan + Ongkir', 'Rp774.000');
+export const SAMPLE_PROOF = proofSvg('DP Pesanan PO', 'Rp 341.250');
+export const SAMPLE_PROOF_2 = proofSvg('Pelunasan + Ongkir', 'Rp 774.000');
 
 export const createSeedData = () => {
   const today = todayISO();
@@ -1370,7 +1614,7 @@ export function MetricCard({ label, value, sub, hint, tone = 'gray', icon, badge
             </span>
           )}
         </div>
-        <p className={`text-xl sm:text-2xl font-bold mt-1.5 tracking-tight whitespace-nowrap ${toneCls}`}>{value}</p>
+        <p className={`text-xl sm:text-2xl font-bold mt-1.5 tracking-tight whitespace-nowrap tabular-nums ${toneCls}`}>{value}</p>
         {sub && <p className="text-[11px] text-gray-600 mt-0.5 leading-snug">{sub}</p>}
       </div>
       {hint && <p className="text-[10px] text-gray-400 mt-2 pt-2 border-t border-gray-100">{hint}</p>}
@@ -1634,8 +1878,8 @@ export function Toast({ toast, onClose }) {
   );
 }
 
-export function ReasonModal({ title, subtitle, label = 'Catatan', placeholder, confirmLabel = 'Simpan', danger, onClose, onSubmit, extra }) {
-  const [reason, setReason] = useState('');
+export function ReasonModal({ title, subtitle, label = 'Catatan', placeholder, confirmLabel = 'Simpan', danger, onClose, onSubmit, extra, defaultValue = '' }) {
+  const [reason, setReason] = useState(defaultValue);
   return (
     <Modal
       title={title}
@@ -1841,9 +2085,9 @@ export function OrdersTable({ orders, onOpen, renderActions, empty = 'Tidak ada 
           <th className={HEAD}>Mitra</th>
           <th className={HEAD}>Item PO</th>
           <th className={`${HEAD} text-right`}>Nilai</th>
-          <th className={HEAD}><span className="xl:hidden">Bayar</span><span className="hidden xl:inline">Pembayaran</span></th>
-          <th className={HEAD}>Tahap</th>
-          {renderActions && <th className={`${HEAD} text-right`}>Aksi</th>}
+          <th className={`${HEAD} text-center`}><span className="xl:hidden">Bayar</span><span className="hidden xl:inline">Pembayaran</span></th>
+          <th className={`${HEAD} text-center`}>Tahap</th>
+          {renderActions && <th className={`${HEAD} text-center`}>Aksi</th>}
         </tr>
       </thead>
       <tbody className="divide-y divide-gray-100">
@@ -1881,39 +2125,53 @@ export function OrdersTable({ orders, onOpen, renderActions, empty = 'Tidak ada 
                 );
               })()}
             </td>
-            <td className={`${CELL} text-right`}>
+            <td className={`${CELL} text-right tabular-nums`}>
               <p className="font-bold text-gray-900 whitespace-nowrap">{rp(o.subtotal)}</p>
-              <p className="text-[10px] text-gray-400">Ongkir {o.ongkir ? rp(o.ongkir) : '—'}</p>
+              <p className="text-[10px] text-gray-400 whitespace-nowrap">Ongkir {o.ongkir ? rp(o.ongkir) : '—'}</p>
             </td>
-            <td className={CELL}>
-              {compact ? (
-                <div className="flex items-center gap-1">
-                  <span title={`DP: ${o.dpStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.dpStatus) ? 'bg-emerald-500' : o.dpStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
-                  <span title={`Pelunasan: ${o.pelunasanStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.pelunasanStatus) ? 'bg-emerald-500' : o.pelunasanStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
-                  <span title={`Ongkir: ${o.ongkirStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.ongkirStatus) ? 'bg-emerald-500' : o.ongkirStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
-                </div>
-              ) : (
-                <>
-                  <div className="flex xl:hidden items-center gap-1">
-                    <span title={`DP: ${o.dpStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.dpStatus) ? 'bg-emerald-500' : o.dpStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
+            <td className={`${CELL} text-center`}>
+              {(() => {
+                const hasDp2Row = o.hasDp2 || num(o.dp2Nominal) > 0 || orderPaymentPlan(o).length >= 3;
+                return compact ? (
+                  <div className="flex items-center justify-center gap-1">
+                    <span title={`${hasDp2Row ? 'DP 1' : 'DP'}: ${o.dpStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.dpStatus) ? 'bg-emerald-500' : o.dpStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
+                    {hasDp2Row && (
+                      <span title={`DP 2: ${o.dp2Status}`} className={`w-2 h-2 rounded-full ${isPaid(o.dp2Status) ? 'bg-emerald-500' : o.dp2Status === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
+                    )}
                     <span title={`Pelunasan: ${o.pelunasanStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.pelunasanStatus) ? 'bg-emerald-500' : o.pelunasanStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
                     <span title={`Ongkir: ${o.ongkirStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.ongkirStatus) ? 'bg-emerald-500' : o.ongkirStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
                   </div>
-                  <div className="hidden xl:flex flex-wrap gap-1">
-                    <Badge tone={payTone(o.dpStatus)}>DP {isPaid(o.dpStatus) ? '✓' : ''}</Badge>
-                    <Badge tone={payTone(o.pelunasanStatus)}>Lunas {isPaid(o.pelunasanStatus) ? '✓' : ''}</Badge>
-                    <Badge tone={payTone(o.ongkirStatus)}>Ongkir {isPaid(o.ongkirStatus) ? '✓' : ''}</Badge>
-                  </div>
-                </>
-              )}
+                ) : (
+                  <>
+                    <div className="flex xl:hidden items-center justify-center gap-1">
+                      <span title={`${hasDp2Row ? 'DP 1' : 'DP'}: ${o.dpStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.dpStatus) ? 'bg-emerald-500' : o.dpStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
+                      {hasDp2Row && (
+                        <span title={`DP 2: ${o.dp2Status}`} className={`w-2 h-2 rounded-full ${isPaid(o.dp2Status) ? 'bg-emerald-500' : o.dp2Status === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
+                      )}
+                      <span title={`Pelunasan: ${o.pelunasanStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.pelunasanStatus) ? 'bg-emerald-500' : o.pelunasanStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
+                      <span title={`Ongkir: ${o.ongkirStatus}`} className={`w-2 h-2 rounded-full ${isPaid(o.ongkirStatus) ? 'bg-emerald-500' : o.ongkirStatus === PAY.MENUNGGU ? 'bg-amber-400' : 'bg-gray-300'}`} />
+                    </div>
+                    <div className="hidden xl:flex flex-wrap items-center justify-center gap-1">
+                      <Badge tone={payTone(o.dpStatus)}>
+                        {hasDp2Row ? 'DP 1' : 'DP'} {isPaid(o.dpStatus) ? '✓' : ''}
+                      </Badge>
+                      {hasDp2Row && (
+                        <Badge tone={payTone(o.dp2Status)}>DP 2 {isPaid(o.dp2Status) ? '✓' : ''}</Badge>
+                      )}
+                      <Badge tone={payTone(o.pelunasanStatus)}>Lunas {isPaid(o.pelunasanStatus) ? '✓' : ''}</Badge>
+                      <Badge tone={payTone(o.ongkirStatus)}>Ongkir {isPaid(o.ongkirStatus) ? '✓' : ''}</Badge>
+                    </div>
+                  </>
+                );
+              })()}
             </td>
-            <td className={CELL}>
+            <td className={`${CELL} text-center`}>
               <StageBadge order={o} />
               <p className="text-[10px] text-gray-400 mt-0.5">{nextAction(o).label}</p>
             </td>
             {renderActions && (
-              <td className={`${CELL} text-right`}>
-                <div className="flex items-center justify-end gap-1.5 flex-wrap">{renderActions(o)}</div>
+              <td className={`${CELL} text-center`}>
+                <div className="flex items-center justify-center gap-1.5 flex-wrap">{renderActions(o)}</div>
               </td>
             )}
           </tr>
@@ -1934,29 +2192,114 @@ export function OrdersTable({ orders, onOpen, renderActions, empty = 'Tidak ada 
 export function OrderSummaryStrip({ order }) {
   const outstanding = orderOutstanding(order);
   return (
-    <div className="grid grid-cols-3 gap-2">
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
       <div className="bg-white rounded-lg border border-gray-200 p-3">
         <p className="text-[10px] font-semibold uppercase text-gray-400">Nilai Pesanan</p>
-        <p className="text-sm font-bold text-gray-900 mt-1">{rp(order.subtotal)}</p>
+        <p className="text-sm font-bold text-gray-900 mt-1 whitespace-nowrap tabular-nums">{rp(order.subtotal)}</p>
       </div>
       <div className="bg-white rounded-lg border border-gray-200 p-3">
         <p className="text-[10px] font-semibold uppercase text-gray-400">Sudah Dibayar</p>
-        <p className="text-sm font-bold text-emerald-700 mt-1">{rp(orderPaid(order))}</p>
+        <p className="text-sm font-bold text-emerald-700 mt-1 whitespace-nowrap tabular-nums">{rp(orderPaid(order))}</p>
       </div>
       <div className="bg-white rounded-lg border border-gray-200 p-3">
         <p className="text-[10px] font-semibold uppercase text-gray-400">Sisa Tagihan</p>
-        <p className={`text-sm font-bold mt-1 ${outstanding > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{rp(outstanding)}</p>
+        <p className={`text-sm font-bold mt-1 whitespace-nowrap tabular-nums ${outstanding > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{rp(outstanding)}</p>
       </div>
     </div>
   );
 }
 
+const stageStatusToPay = (statusVal, fallbackStatus) => {
+  const raw = String(statusVal || fallbackStatus || '').trim();
+  const lower = raw.toLowerCase();
+  if (!lower) return PAY.BELUM;
+  if (lower === 'acc' || lower === 'lunas' || lower.includes('terverifikasi') || lower.includes('approved')) return PAY.ACC;
+  if (lower.includes('tolak') || lower.includes('reject')) return PAY.TOLAK;
+  if (lower.includes('menunggu') || lower.includes('validasi') || lower.includes('verifikasi')) return PAY.MENUNGGU;
+  return raw;
+};
+
 export function OrderPaymentList({ order, onProof }) {
-  const rows = [
-    { label: 'DP', status: order.dpStatus, amount: order.dpNominal, proof: order.dpProof, by: order.dpVerifiedBy, at: order.dpVerifiedAt },
-    { label: 'Pelunasan', status: order.pelunasanStatus, amount: order.pelunasanNominal, proof: order.pelunasanProof, by: order.pelunasanVerifiedBy, at: order.pelunasanVerifiedAt },
-    { label: 'Ongkir', status: order.ongkirStatus, amount: order.ongkir, proof: order.ongkirProof, by: order.ongkirVerifiedBy, at: order.ongkirVerifiedAt }
-  ];
+  const plan = orderPaymentPlan(order);
+  const totalStages = plan.length;
+  const rows = [];
+
+  if (totalStages >= 2) {
+    plan.forEach((stage, index) => {
+      const pct = num(stage.pct ?? stage.percent);
+      const isFirst = index === 0 || String(stage.type || '').toLowerCase() === 'dp';
+      const isLast = index === totalStages - 1 || String(stage.type || '').toLowerCase() === 'pelunasan';
+      const defaultLabel = isFirst ? (totalStages <= 2 ? 'DP' : 'DP 1') : isLast ? 'Pelunasan' : `DP ${index + 1}`;
+      const labelBase = stage.label || defaultLabel;
+      const label = pct > 0 && !String(labelBase).includes('%') ? `${labelBase} (${pct}%)` : labelBase;
+
+      if (isFirst) {
+        rows.push({
+          label,
+          status: stageStatusToPay(stage.status, order.dpStatus),
+          amount: num(stage.amount) || num(order.dpNominal) || Math.round((num(order.subtotal) * pct) / 100),
+          proof: stage.proof || stage.payment?.image || order.dpProof,
+          by: order.dpVerifiedBy,
+          at: stage.payment?.date || order.dpVerifiedAt || order.dpSubmittedAt
+        });
+      } else if (isLast) {
+        rows.push({
+          label,
+          status: stageStatusToPay(stage.status, order.pelunasanStatus),
+          amount: num(stage.amount) || num(order.pelunasanNominal) || Math.round((num(order.subtotal) * pct) / 100),
+          proof: stage.proof || stage.payment?.image || order.pelunasanProof,
+          by: order.pelunasanVerifiedBy,
+          at: stage.payment?.date || order.pelunasanVerifiedAt || order.pelunasanSubmittedAt
+        });
+      } else {
+        rows.push({
+          label,
+          status: stageStatusToPay(stage.status, order.dp2Status),
+          amount: num(stage.amount) || num(order.dp2Nominal) || Math.round((num(order.subtotal) * pct) / 100),
+          proof: stage.proof || stage.payment?.image || order.dp2Proof,
+          by: order.dp2VerifiedBy,
+          at: stage.payment?.date || order.dp2VerifiedAt || order.dp2SubmittedAt
+        });
+      }
+    });
+  } else {
+    rows.push({
+      label: order.hasDp2 || num(order.dp2Nominal) > 0 ? 'DP 1' : 'DP',
+      status: order.dpStatus,
+      amount: order.dpNominal,
+      proof: order.dpProof,
+      by: order.dpVerifiedBy,
+      at: order.dpVerifiedAt
+    });
+    if (order.hasDp2 || num(order.dp2Nominal) > 0) {
+      rows.push({
+        label: 'DP 2',
+        status: order.dp2Status,
+        amount: order.dp2Nominal,
+        proof: order.dp2Proof,
+        by: order.dp2VerifiedBy,
+        at: order.dp2VerifiedAt
+      });
+    }
+    rows.push({
+      label: 'Pelunasan',
+      status: order.pelunasanStatus,
+      amount: order.pelunasanNominal,
+      proof: order.pelunasanProof,
+      by: order.pelunasanVerifiedBy,
+      at: order.pelunasanVerifiedAt
+    });
+  }
+
+  rows.push({
+    label: 'Ongkir',
+    status: order.ongkirStatus,
+    amount: order.ongkir,
+    proof: order.ongkirProof,
+    by: order.ongkirVerifiedBy,
+    at: order.ongkirVerifiedAt
+  });
+
   return (
     <div className="bg-white rounded-xl border border-gray-200 divide-y divide-gray-100">
       {rows.map((r) => (
@@ -1964,11 +2307,15 @@ export function OrderPaymentList({ order, onProof }) {
           <div>
             <p className="text-xs font-semibold text-gray-800">{r.label}</p>
             <p className="text-[10px] text-gray-400">
-              {r.at ? `Diverifikasi ${r.by || '-'} · ${fmtDate(r.at)}` : 'Belum diverifikasi'}
+              {r.status === PAY.ACC && r.at
+                ? `Diverifikasi ${r.by || 'Admin Finance'} · ${fmtDate(r.at)}`
+                : r.status === PAY.MENUNGGU && r.at
+                ? `Diunggah · ${fmtDate(r.at)}`
+                : 'Belum diverifikasi'}
             </p>
           </div>
           <div className="text-right">
-            <p className="text-xs font-bold text-gray-900">{rp(r.amount)}</p>
+            <p className="text-xs font-bold text-gray-900 whitespace-nowrap tabular-nums">{rp(r.amount)}</p>
             <div className="mt-1 flex items-center justify-end gap-2">
               <PayBadge status={r.status} />
               {r.proof && <ProofThumb src={r.proof} onClick={() => onProof(r.proof, `Bukti ${r.label} ${order.invoice}`)} />}
@@ -2022,29 +2369,61 @@ export function OrderTimeline({ order }) {
 }
 
 const orderPaymentPlan = (order) => {
-  const plan = Array.isArray(order?.paymentStages) ? order.paymentStages.filter(Boolean) : [];
+  const detailed = Array.isArray(order?.stageDetails) && order.stageDetails.length >= 2
+    ? order.stageDetails.filter(Boolean)
+    : Array.isArray(order?._projectMeta?.paymentStagesDetailed) && order._projectMeta.paymentStagesDetailed.length >= 2
+    ? order._projectMeta.paymentStagesDetailed.filter(Boolean)
+    : [];
+  const plan = detailed.length >= 2
+    ? detailed
+    : Array.isArray(order?.paymentStages)
+    ? order.paymentStages.filter(Boolean)
+    : [];
   if (plan.length >= 2) return plan.slice(0, 3);
   const dp = Math.min(100, Math.max(0, num(order?.dpPct) || DEFAULT_DP_PCT));
+  const hasDp2 = Boolean(order?.hasDp2 || num(order?.dp2Nominal) > 0);
+  if (hasDp2) {
+    const dp2 = Math.min(100 - dp, Math.max(0, num(order?.dp2Pct) || Math.round((num(order?.dp2Nominal) / Math.max(1, num(order?.subtotal))) * 100) || 0));
+    const pel = Math.max(0, 100 - dp - dp2);
+    return [
+      { label: 'Termin 1 · DP 1', pct: dp, amount: num(order?.dpNominal), status: order?.dpStatus, date: order?.date || '' },
+      { label: 'Termin 2 · DP 2', pct: dp2, amount: num(order?.dp2Nominal), status: order?.dp2Status, date: order?.dp2SubmittedAt || '' },
+      { label: 'Termin 3 · Pelunasan', pct: pel, amount: num(order?.pelunasanNominal), status: order?.pelunasanStatus, date: order?._projectMeta?.pelunasanDueDate || '' }
+    ].filter((stage) => num(stage.pct) > 0 || num(stage.amount) > 0);
+  }
   return [
-    { label: 'Termin 1 · DP', pct: dp, date: order?.date || '' },
-    { label: 'Termin 2 · Pelunasan', pct: 100 - dp, date: order?._projectMeta?.pelunasanDueDate || '' }
-  ].filter((stage) => num(stage.pct) > 0);
+    { label: 'Termin 1 · DP', pct: dp, amount: num(order?.dpNominal), status: order?.dpStatus, date: order?.date || '' },
+    { label: 'Termin 2 · Pelunasan', pct: 100 - dp, amount: num(order?.pelunasanNominal), status: order?.pelunasanStatus, date: order?._projectMeta?.pelunasanDueDate || '' }
+  ].filter((stage) => num(stage.pct) > 0 || num(stage.amount) > 0);
 };
 
 const paymentStageMeta = (order, index, total, stage) => {
   const overdue = stage?.date && diffDays(stage.date, todayISO()) < 0;
   const lunas = { label: 'Lunas', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+  const verified = { label: 'Terverifikasi', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
   const menunggu = { label: 'Menunggu verifikasi', className: 'bg-sky-50 text-sky-700 border-sky-200' };
-  if (index === 0) {
-    if (order.pelunasanStatus === PAY.ACC) return lunas;
-    if (order.dpStatus === PAY.ACC) return { label: 'DP terverifikasi', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
-    if (order.dpStatus === PAY.MENUNGGU) return menunggu;
-  } else if (index === total - 1) {
-    if (order.pelunasanStatus === PAY.ACC) return lunas;
-    if (order.pelunasanStatus === PAY.MENUNGGU) return menunggu;
-  } else if (order.pelunasanStatus === PAY.ACC) {
-    return lunas;
+  const ditolak = { label: 'Ditolak', className: 'bg-rose-50 text-rose-700 border-rose-200' };
+
+  const stgStatus = stageStatusToPay(stage?.status, '');
+  if (order.pelunasanStatus === PAY.ACC) return lunas;
+
+  if (index === 0 || String(stage?.type || '').toLowerCase() === 'dp') {
+    const dpState = stgStatus !== PAY.BELUM ? stgStatus : order.dpStatus;
+    if (dpState === PAY.ACC) return { label: 'DP terverifikasi', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    if (dpState === PAY.MENUNGGU) return menunggu;
+    if (dpState === PAY.TOLAK) return ditolak;
+  } else if (index === total - 1 || String(stage?.type || '').toLowerCase() === 'pelunasan') {
+    const pelState = stgStatus !== PAY.BELUM ? stgStatus : order.pelunasanStatus;
+    if (pelState === PAY.ACC) return lunas;
+    if (pelState === PAY.MENUNGGU) return menunggu;
+    if (pelState === PAY.TOLAK) return ditolak;
+  } else {
+    const dp2State = stgStatus !== PAY.BELUM ? stgStatus : order.dp2Status;
+    if (dp2State === PAY.ACC) return verified;
+    if (dp2State === PAY.MENUNGGU) return menunggu;
+    if (dp2State === PAY.TOLAK) return ditolak;
   }
+
   return overdue
     ? { label: 'Lewat jatuh tempo', className: 'bg-rose-50 text-rose-700 border-rose-200' }
     : { label: 'Terjadwal', className: 'bg-amber-50 text-amber-700 border-amber-200' };
@@ -2066,7 +2445,7 @@ function PaymentPlanCard({ order }) {
       <div className="space-y-1.5">
         {plan.map((stage, index) => {
           const pct = num(stage.pct ?? stage.percent);
-          const amount = Math.round((num(order.subtotal) * pct) / 100);
+          const amount = num(stage.amount) > 0 ? num(stage.amount) : Math.round((num(order.subtotal) * pct) / 100);
           const meta = paymentStageMeta(order, index, total, stage);
           return (
             <div key={`${index}-${stage.label || ''}`} className="rounded-lg border border-gray-100 bg-gray-50/70 px-2.5 py-1.5">
@@ -2082,7 +2461,7 @@ function PaymentPlanCard({ order }) {
                 <span>
                   {pct}% · jatuh tempo {stage.date ? fmtDate(stage.date) : '—'}
                 </span>
-                <span className="font-semibold text-gray-700">{rp(amount)}</span>
+                <span className="font-semibold text-gray-700 whitespace-nowrap tabular-nums">{rp(amount)}</span>
               </div>
             </div>
           );
@@ -2124,7 +2503,7 @@ export function OrderDrawer({ order, onClose, actions, onProof, printInvoice }) 
           <Badge tone={st.tone}>{st.label}</Badge>
         </span>
       }
-      subtitle={`${order.mitraName} · ${order.level} · ${fmtDate(order.date)}`}
+      subtitle={`${order.invoiceNumber && order.invoiceNumber !== order.invoice ? `Invoice ${order.invoiceNumber} · ` : ''}${order.mitraName} · ${order.level} · ${fmtDate(order.date)}`}
       onClose={onClose}
       width="max-w-2xl"
       footer={
@@ -2214,7 +2593,7 @@ export function OrderDrawer({ order, onClose, actions, onProof, printInvoice }) 
                     </p>
                   )}
                 </div>
-                <p className="text-xs font-bold text-gray-900 shrink-0">{rp(subtotal)}</p>
+                <p className="text-xs font-bold text-gray-900 shrink-0 whitespace-nowrap tabular-nums">{rp(subtotal)}</p>
               </div>
             </div>
           );
@@ -2257,7 +2636,7 @@ export function OrderDrawer({ order, onClose, actions, onProof, printInvoice }) 
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-gray-400">Ongkir</dt>
-              <dd className="font-semibold text-gray-800">{order.ongkir ? rp(order.ongkir) : '—'}</dd>
+              <dd className="font-semibold text-gray-800 whitespace-nowrap tabular-nums">{order.ongkir ? rp(order.ongkir) : '—'}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-gray-400">No. Resi</dt>
@@ -2314,6 +2693,16 @@ export function OrderDrawer({ order, onClose, actions, onProof, printInvoice }) 
                     <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white border border-gray-200 text-gray-700">
                       {label.courier || '—'}
                     </span>
+                    {label.trackingNumber && (
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                        Resi: {label.trackingNumber}
+                      </span>
+                    )}
+                    {num(label.ongkir) > 0 && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                        Ongkir: {rp(label.ongkir)}{num(label.weight) > 0 ? ` · ${label.weight} kg` : ''}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -2448,6 +2837,7 @@ export function DashboardShell({
   onLogout,
   onNavigateStore,
   notifications = [],
+  onMarkAllNotifRead,
   headerRight,
   children,
   darkSidebar = false
@@ -2466,10 +2856,15 @@ export function DashboardShell({
   const activeItem = findMenuItem(menus, activeMenu);
   const readSet = useMemo(() => new Set(readNotifIds), [readNotifIds]);
   const notifCount = notifications.filter((n) => n.unread !== false && !readSet.has(n.id)).length;
-  const markNotifRead = (id) =>
+  const markNotifRead = (id) => {
+    const target = notifications.find((n) => n.id === id);
+    target?.onRead?.();
     setReadNotifIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-  const markAllNotifRead = () =>
+  };
+  const markAllNotifRead = () => {
+    onMarkAllNotifRead?.();
     setReadNotifIds((prev) => [...new Set([...prev, ...notifications.map((n) => n.id)])]);
+  };
 
   const sideBg = darkSidebar ? 'bg-[#111827] border-gray-800' : 'bg-white border-gray-200';
   const sideText = darkSidebar ? 'text-gray-300' : 'text-gray-700';
@@ -2889,15 +3284,30 @@ export function FeeRecapPanel({
     () => (brandFilter === 'all' ? valid : valid.filter((o) => isBrandMatch(o.brand, brandFilter))),
     [valid, brandFilter]
   );
+  // Rumus Omzet & Fee (revisi):
+  //   Total Harga Jual   = harga jual bruto sebelum diskon (gross)
+  //   Diskon Mitra       = fee mitra per level (%)  -> feeOf
+  //   Diskon Pusat       = diskon pabrik (%)         -> brandDiscOf
+  //   Harga Setor Pusat  = Total Harga Jual − Diskon Pusat
+  //   Harga Jual ke Mitra= Total Harga Jual − Diskon Mitra
+  //   Fee Kami           = Harga Jual ke Mitra − Harga Setor Pusat
   const feeOf = (o) => num(o.feeMitraNominal) || num(o.discountNominal);
   const brandDiscOf = (o) => num(o.brandDiscountNominal);
-  const companyOf = (o) => Math.max(0, num(o.feeCompanyNominal) || brandDiscOf(o) - feeOf(o));
+  const totalJualOf = (o) => num(o.gross) || num(o.subtotal) + feeOf(o);
+  const setorPusatOf = (o) => totalJualOf(o) - brandDiscOf(o);
+  const jualMitraOf = (o) => totalJualOf(o) - feeOf(o);
+  const companyOf = (o) => {
+    const stored = num(o.feeCompanyNominal);
+    return stored || jualMitraOf(o) - setorPusatOf(o);
+  };
 
   const totals = useMemo(
     () => ({
       count: filtered.length,
       qty: sumBy(filtered, (o) => o.qty),
-      omzet: sumBy(filtered, (o) => o.subtotal),
+      omzet: sumBy(filtered, totalJualOf),
+      setorPusat: sumBy(filtered, setorPusatOf),
+      jualMitra: sumBy(filtered, jualMitraOf),
       feeMitra: sumBy(filtered, feeOf),
       brandDiscount: sumBy(filtered, brandDiscOf),
       feeCompany: sumBy(filtered, companyOf)
@@ -2914,13 +3324,17 @@ export function FeeRecapPanel({
         count: 0,
         qty: 0,
         omzet: 0,
+        setorPusat: 0,
+        jualMitra: 0,
         feeMitra: 0,
         brandDiscount: 0,
         feeCompany: 0
       };
       row.count += 1;
       row.qty += num(o.qty);
-      row.omzet += num(o.subtotal);
+      row.omzet += totalJualOf(o);
+      row.setorPusat += setorPusatOf(o);
+      row.jualMitra += jualMitraOf(o);
       row.feeMitra += feeOf(o);
       row.brandDiscount += brandDiscOf(o);
       row.feeCompany += companyOf(o);
@@ -2963,10 +3377,10 @@ export function FeeRecapPanel({
       />
 
       <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        <MetricCard label="Omzet Pesanan" value={rp(totals.omzet)} sub={`${totals.count} pesanan · ${totals.qty} pcs`} icon="receipt" tone="gray" />
-        <MetricCard label="Fee Mitra (dipotong)" value={rp(totals.feeMitra)} sub="Mengurangi harga varian saat checkout" icon="users" tone="emerald" />
-        <MetricCard label="Diskon Pabrik" value={rp(totals.brandDiscount)} sub="Diterima dari brand / pabrik" icon="box" tone="amber" />
-        <MetricCard label="Fee Perusahaan" value={rp(totals.feeCompany)} sub="Diskon pabrik − fee mitra" icon="wallet" tone="red" />
+        <MetricCard label="Omzet (Total Harga Jual)" value={rp(totals.omzet)} sub={`${totals.count} pesanan · ${totals.qty} pcs`} icon="receipt" tone="gray" />
+        <MetricCard label="Harga Setor Pusat" value={rp(totals.setorPusat)} sub={`Total Harga Jual − Diskon Pusat (${rp(totals.brandDiscount)})`} icon="box" tone="amber" />
+        <MetricCard label="Harga Jual ke Mitra" value={rp(totals.jualMitra)} sub={`Total Harga Jual − Diskon Mitra (${rp(totals.feeMitra)})`} icon="users" tone="emerald" />
+        <MetricCard label="Fee Kami" value={rp(totals.feeCompany)} sub="Harga Jual ke Mitra − Harga Setor Pusat" icon="wallet" tone="red" />
       </div>
 
       <Card title="Rekap per Brand" subtitle="Total fee mitra, diskon pabrik, dan fee perusahaan tiap brand">
@@ -2978,21 +3392,25 @@ export function FeeRecapPanel({
                 <th className={`${TH} text-right`}>Pesanan</th>
                 <th className={`${TH} text-right`}>Qty</th>
                 <th className={`${TH} text-right`}>Omzet</th>
+                <th className={`${TH} text-right`}>Setor Pusat</th>
+                <th className={`${TH} text-right`}>Jual Mitra</th>
                 <th className={`${TH} text-right`}>Fee Mitra</th>
                 <th className={`${TH} text-right`}>Diskon Pabrik</th>
-                <th className={`${TH} text-right`}>Fee Perusahaan</th>
+                <th className={`${TH} text-right`}>Fee Kami</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {brandRows.map((row) => (
                 <tr key={row.brand}>
                   <td className={`${TD} font-semibold text-gray-900`}>{row.brand}</td>
-                  <td className={`${TD} text-right`}>{row.count}</td>
-                  <td className={`${TD} text-right`}>{row.qty} pcs</td>
-                  <td className={`${TD} text-right`}>{rp(row.omzet)}</td>
-                  <td className={`${TD} text-right font-semibold text-emerald-700`}>{rp(row.feeMitra)}</td>
-                  <td className={`${TD} text-right text-amber-700`}>{rp(row.brandDiscount)}</td>
-                  <td className={`${TD} text-right font-semibold`}>{rp(row.feeCompany)}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{row.count}</td>
+                  <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{row.qty} pcs</td>
+                  <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{rp(row.omzet)}</td>
+                  <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{rp(row.setorPusat)}</td>
+                  <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{rp(row.jualMitra)}</td>
+                  <td className={`${TD} text-right font-semibold text-emerald-700 tabular-nums whitespace-nowrap`}>{rp(row.feeMitra)}</td>
+                  <td className={`${TD} text-right text-amber-700 tabular-nums whitespace-nowrap`}>{rp(row.brandDiscount)}</td>
+                  <td className={`${TD} text-right font-semibold tabular-nums whitespace-nowrap`}>{rp(row.feeCompany)}</td>
                 </tr>
               ))}
             </tbody>
@@ -3007,21 +3425,21 @@ export function FeeRecapPanel({
           <TableWrap>
             <thead className="bg-gray-50 border-b border-gray-100">
               <tr>
-                <th className={TH}>Level</th>
+                <th className={`${TH} text-center`}>Level</th>
                 <th className={`${TH} text-right`}>Pesanan</th>
                 <th className={`${TH} text-right`}>Fee Mitra</th>
-                <th className={`${TH} text-right`}>Fee Perusahaan</th>
+                <th className={`${TH} text-right`}>Fee Kami</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {levelRows.map((row) => (
                 <tr key={row.level}>
-                  <td className={TD}>
+                  <td className={`${TD} text-center`}>
                     <Badge tone={levelTone(row.level)}>{row.level}</Badge>
                   </td>
-                  <td className={`${TD} text-right`}>{row.count}</td>
-                  <td className={`${TD} text-right font-semibold text-emerald-700`}>{rp(row.feeMitra)}</td>
-                  <td className={`${TD} text-right`}>{rp(row.feeCompany)}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{row.count}</td>
+                  <td className={`${TD} text-right font-semibold text-emerald-700 tabular-nums whitespace-nowrap`}>{rp(row.feeMitra)}</td>
+                  <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{rp(row.feeCompany)}</td>
                 </tr>
               ))}
             </tbody>
@@ -3050,9 +3468,9 @@ export function FeeRecapPanel({
                       Fee perusahaan {feeCompanyLabelOf(b, 'DB All')} / pcs (DB All)
                     </span>
                   </td>
-                  <td className={`${TD} text-right`}>{feeLabelOf(b)}</td>
+                  <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{feeLabelOf(b)}</td>
                   {LEVELS.map((level) => (
-                    <td key={level} className={`${TD} text-right`}>
+                    <td key={level} className={`${TD} text-right tabular-nums whitespace-nowrap`}>
                       {feeMitraLabelOf(b, level)}
                     </td>
                   ))}
@@ -3081,9 +3499,11 @@ export function FeeRecapPanel({
                   <th className={TH}>Brand / Produk</th>
                   <th className={`${TH} text-right`}>Qty</th>
                   <th className={`${TH} text-right`}>Omzet</th>
+                  <th className={`${TH} text-right`}>Setor Pusat</th>
+                  <th className={`${TH} text-right`}>Jual Mitra</th>
                   <th className={`${TH} text-right`}>Fee Mitra</th>
                   <th className={`${TH} text-right`}>Diskon Pabrik</th>
-                  <th className={`${TH} text-right`}>Fee Perusahaan</th>
+                  <th className={`${TH} text-right`}>Fee Kami</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -3101,11 +3521,13 @@ export function FeeRecapPanel({
                       <p className="font-semibold text-gray-800">{o.produk}</p>
                       <p className="text-[10px] text-gray-400">{o.brand}</p>
                     </td>
-                    <td className={`${TD} text-right`}>{o.qty}</td>
-                    <td className={`${TD} text-right`}>{rp(o.subtotal)}</td>
-                    <td className={`${TD} text-right font-semibold text-emerald-700`}>{rp(feeOf(o))}</td>
-                    <td className={`${TD} text-right text-amber-700`}>{rp(brandDiscOf(o))}</td>
-                    <td className={`${TD} text-right font-semibold`}>{rp(companyOf(o))}</td>
+                    <td className={`${TD} text-right tabular-nums`}>{o.qty}</td>
+                    <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{rp(totalJualOf(o))}</td>
+                    <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{rp(setorPusatOf(o))}</td>
+                    <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{rp(jualMitraOf(o))}</td>
+                    <td className={`${TD} text-right font-semibold text-emerald-700 tabular-nums whitespace-nowrap`}>{rp(feeOf(o))}</td>
+                    <td className={`${TD} text-right text-amber-700 tabular-nums whitespace-nowrap`}>{rp(brandDiscOf(o))}</td>
+                    <td className={`${TD} text-right font-semibold tabular-nums whitespace-nowrap`}>{rp(companyOf(o))}</td>
                   </tr>
                 ))}
               </tbody>

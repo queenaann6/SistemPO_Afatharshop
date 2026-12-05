@@ -69,7 +69,7 @@ class BrandController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Daftar Brand dari Database',
+            'message' => 'Daftar Brand berhasil dimuat.',
             'total'   => $data->count(),
             'data'    => $data,
         ], 200);

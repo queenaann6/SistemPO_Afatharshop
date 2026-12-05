@@ -39,6 +39,8 @@ class MitraDataController extends Controller
             'verified_at'    => optional($deposit->verified_at)->toIso8601String(),
             'balance_before' => (float) $deposit->balance_before,
             'balance_after'  => (float) $deposit->balance_after,
+            'reference_type' => $deposit->reference_type,
+            'reference_id'   => $deposit->reference_id,
             'description'    => $deposit->description,
             'created_at'     => optional($deposit->created_at)->toIso8601String(),
         ]);

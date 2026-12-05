@@ -101,7 +101,7 @@ export default function PurchasingDeletedOrdersTab({
               <th className={`${TH} text-right`}>Nilai</th>
               <th className={TH}>Dihapus</th>
               <th className={TH}>Alasan</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -139,14 +139,14 @@ export default function PurchasingDeletedOrdersTab({
                     <p className="text-gray-800">{o.produk}</p>
                     <p className="text-[10px] text-gray-400">{o.variant} · {o.qty} pcs</p>
                   </td>
-                  <td className={`${TD} text-right font-semibold`}>{rp(o.subtotal)}</td>
+                  <td className={`${TD} text-right font-semibold whitespace-nowrap tabular-nums`}>{rp(o.subtotal)}</td>
                   <td className={TD}>
                     <p>{fmtDate(o.deletedAt)}</p>
                     <p className="text-[10px] text-gray-400">oleh {o.deletedBy || '—'}</p>
                   </td>
                   <td className={`${TD} max-w-[200px] text-[11px] text-gray-600`}>{o.deleteReason || '—'}</td>
-                  <td className={`${TD} text-right`}>
-                    <div className="flex items-center justify-end gap-1.5">
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-1.5">
                       <Button size="xs" variant="outline" icon="refresh" onClick={() => restoreOrder(o)}>
                         Pulihkan
                       </Button>

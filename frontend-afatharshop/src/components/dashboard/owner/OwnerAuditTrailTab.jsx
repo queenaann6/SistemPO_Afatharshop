@@ -61,10 +61,10 @@ export default function OwnerAuditTrailTab({
             <tr>
               <th className={TH}>Tanggal</th>
               <th className={TH}>Aktor</th>
-              <th className={TH}>Tipe</th>
+              <th className={`${TH} text-center`}>Tipe</th>
               <th className={TH}>Referensi</th>
               <th className={TH}>Detail</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -72,7 +72,7 @@ export default function OwnerAuditTrailTab({
               <tr key={`${e.ref}-${e.type}-${i}`} className="hover:bg-gray-50/70">
                 <td className={`${TD} whitespace-nowrap`}>{fmtDate(e.date)}</td>
                 <td className={`${TD} font-semibold text-gray-900`}>{e.actor}</td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   <Badge tone="violet">{e.type}</Badge>
                 </td>
                 <td className={TD}>
@@ -81,7 +81,7 @@ export default function OwnerAuditTrailTab({
                 <td className={TD}>
                   <p className="text-[11px] text-gray-600 max-w-[320px] leading-snug">{e.detail}</p>
                 </td>
-                <td className={`${TD} text-right`}>
+                <td className={`${TD} text-center`}>
                   <Button
                     size="xs"
                     variant="dangerOutline"

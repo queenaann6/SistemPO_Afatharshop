@@ -10,6 +10,7 @@ import CartPage from './components/CartPage';
 import CheckoutPage from './components/CheckoutPage';
 import LoginPage from './components/LoginPage';
 import RegisterPage from './components/RegisterPage';
+import { formatRupiah } from './utils/formatRupiah';
 import LogoutSuccessPage from './components/LogoutSuccessPage';
 import Footer from './components/Footer';
 import LoginPromptModal from './components/LoginPromptModal';
@@ -40,18 +41,19 @@ import {
   projectProductsToCore
 } from './components/dashboard/projectBridge';
 import Toast from './components/Toast';
-import { BRANDS, CATEGORIES, PRODUCTS, ROLES } from './data/mockData';
+import { BRANDS, PRODUCTS, ROLES } from './data/mockData';
 import { api, mediaUrl, tokenStore } from './services/api';
 import {
   brandIdFor,
   buildOrderPayload,
+  dbId,
   mapApiUser,
   mapBankAccount,
   mapBatchToCore,
   mapBrands,
   mapBrandToCore,
   mapCartItems,
-  mapCategoryNames,
+  mapCategories,
   mapCourier,
   mapDepositToCore,
   mapNotificationToHeader,
@@ -105,13 +107,14 @@ export default function App() {
   const [products, setProducts] = useState(PRODUCTS);
 
   // Master kategori produk — dikelola Admin Purchasing, dipublikasikan ke filter toko
-  const [poCategories, setPoCategories] = useState(() =>
-    CATEGORIES.filter((c) => c !== 'Semua Kategori')
-  );
-  const storeCategories = useMemo(
-    () => ['Semua Kategori', ...poCategories],
-    [poCategories]
-  );
+  const [poCategories, setPoCategories] = useState([]);
+  const hasSyncedCategoriesRef = useRef(false);
+  const storeCategories = useMemo(() => {
+    const names = (poCategories || [])
+      .map((c) => (typeof c === 'object' && c !== null ? String(c.name || '').trim() : String(c || '').trim()))
+      .filter(Boolean);
+    return ['Semua Kategori', ...Array.from(new Set(names))];
+  }, [poCategories]);
 
   // Active Tab for Mitra Dashboard
   const [mitraActiveTab, setMitraActiveTab] = useState(() => {
@@ -275,16 +278,16 @@ export default function App() {
       currentUser?.deposit_balance !== undefined &&
       currentUser?.deposit_balance !== null
     ) {
-      return `Rp ${Math.round(Math.max(0, Number(currentUser.deposit_balance) || 0)).toLocaleString('id-ID')}`;
+      return formatRupiah(Math.max(0, Number(currentUser.deposit_balance) || 0));
     }
     if (currentUser?.deposit_balance !== undefined && Number(currentUser.deposit_balance) > 0) {
-      return `Rp ${Math.round(Number(currentUser.deposit_balance)).toLocaleString('id-ID')}`;
+      return formatRupiah(currentUser.deposit_balance);
     }
     const m = poMitra.find(
       (x) => x.name.toLowerCase() === (currentUser?.name || 'Mitra').toLowerCase()
     );
     if (m && m.deposit !== undefined && Number(m.deposit) > 0) {
-      return `Rp ${Math.round(Number(m.deposit)).toLocaleString('id-ID')}`;
+      return formatRupiah(m.deposit);
     }
     const userAccDeposits = (poDeposits || [])
       .filter((d) => {
@@ -294,22 +297,30 @@ export default function App() {
         const st = String(d.status || '').toLowerCase();
         return isMatch && (st === 'acc' || (PAY && d.status === PAY.ACC) || st.includes('berhasil') || st.includes('terbukti'));
       })
-      .reduce((sum, d) => sum + (Number(d.nominal) || 0), 0);
+      .reduce((sum, d) => {
+        const amt = Number(d.nominal) || 0;
+        if (d.type === 'used') return sum - Math.abs(amt);
+        return sum + amt;
+      }, 0);
     if (userAccDeposits > 0) {
-      return `Rp ${Math.round(userAccDeposits).toLocaleString('id-ID')}`;
+      return formatRupiah(userAccDeposits);
     }
     return 'Rp 0';
   }, [poMitra, poDeposits, currentUser, activeRole?.id, sessionToken]);
 
   const computedUserTotalBill = useMemo(() => {
     if (!currentUser || (activeRole?.id && activeRole.id !== 'mitra')) return 'Rp 0';
-    const userOrders = mitraOrders.filter(
-      (o) =>
-        !o.mitraName ||
-        o.mitraName.toUpperCase().includes((currentUser?.name || 'Mitra').toUpperCase())
-    );
+    const uName = String(currentUser?.name || 'Mitra').toUpperCase();
+    const uId = currentUser?.id ? `m-${currentUser.id}` : '';
+    const userOrders = mitraOrders.filter((o) => {
+      const mkt = String(o.marketingStatus || '').toUpperCase();
+      const st = String(o.status || '').toLowerCase();
+      if (o.deletedAt || mkt === 'TOLAK' || st === 'batal' || st === 'dibatalkan' || st === 'ditolak') return false;
+      if (uId && o.mitraId && String(o.mitraId) === uId) return true;
+      return !o.mitraName || o.mitraName.toUpperCase().includes(uName);
+    });
     const sumOutstanding = userOrders.reduce((sum, o) => sum + (Number(o.sisaTagihan) || 0), 0);
-    return `Rp ${Math.round(sumOutstanding).toLocaleString('id-ID')}`;
+    return formatRupiah(sumOutstanding);
   }, [mitraOrders, currentUser, activeRole?.id]);
 
   const synchronizedUser = useMemo(() => {
@@ -400,7 +411,7 @@ export default function App() {
     setPoDeposits((prev) => [paymentToDeposit(depositData), ...prev]);
     setToast({
       show: true,
-      message: `Pengajuan deposit Rp ${Number(depositData.nominal || 0).toLocaleString('id-ID')} diteruskan ke antrean Finance.`
+      message: `Pengajuan deposit ${formatRupiah(depositData.nominal)} diteruskan ke antrean Finance.`
     });
     if (tokenStore.get()) {
       api.my.deposits().then((res) => {
@@ -467,7 +478,16 @@ export default function App() {
         const patch = {};
         const stage = String(billType || '').toLowerCase();
         const title = String(billTitle || '').toLowerCase();
-        if (stage === 'dp' || title.includes('dp')) {
+        const isDp2Stage = stage.includes('dp2') || stage.includes('cicilan') || title.includes('dp 2') || title.includes('dp2') || title.includes('cicilan');
+        if (isDp2Stage) {
+          patch.dp2Status = 'ACC';
+          patch.dp2Bank = 'Deposit';
+          patch.dp2BankAccount = 'Saldo Deposit Mitra';
+          patch.dp2Note = 'Lunas otomatis via Saldo Deposit';
+          patch.dp2PaidAt = new Date().toISOString().slice(0, 10);
+          patch.isDp2Deposit = true;
+          if (paymentId) patch.dp2PaymentId = paymentId;
+        } else if (stage === 'dp' || title.includes('dp')) {
           patch.dpStatus = 'ACC';
           patch.dpBank = 'Deposit';
           patch.dpBankAccount = 'Saldo Deposit Mitra';
@@ -495,18 +515,37 @@ export default function App() {
         return { ...order, ...patch };
       });
     });
-    setPoLedger((prev) => [
-      {
-        id: `l-${Date.now()}`,
+    setPoLedger((prev) => {
+      const ledgerId = paymentId ? `l-${paymentId}` : `l-${Date.now()}`;
+      const stageLower = String(billType || '').toLowerCase();
+      const ledgerType =
+        stageLower === 'dp'
+          ? 'DP'
+          : stageLower.includes('cicilan') || stageLower.includes('dp2')
+            ? 'Cicilan'
+            : stageLower === 'ongkir'
+              ? 'Ongkir'
+              : 'Pelunasan';
+      const entry = {
+        id: ledgerId,
+        backendId: paymentId ?? null,
         date: new Date().toISOString().slice(0, 10),
-        type: 'Pembayaran PO (Deposit)',
+        type: ledgerType,
         ref: orderNo,
         mitraName: currentUser?.name || 'Mitra',
         nominal: Number(amount) || 0,
-        account: 'Deposit Mitra'
-      },
-      ...prev
-    ]);
+        bank: 'Deposit',
+        by: currentUser?.name || 'Mitra',
+        status: 'ACC',
+        note: 'Lunas via Saldo Deposit'
+      };
+      const filtered = prev.filter(
+        (x) =>
+          x.id !== ledgerId &&
+          !(paymentId && x.type !== 'Deposit' && Number(x.backendId) === Number(paymentId))
+      );
+      return [entry, ...filtered];
+    });
     setToast({
       show: true,
       message: `Tagihan ${orderNo} berhasil dilunasi via Saldo Deposit!`
@@ -529,7 +568,32 @@ export default function App() {
   // Sinkronisasi Produk & Brand antara katalog toko dan dashboard Marketing
   const handleChangePoProducts = (nextProducts) => {
     setPoProducts(nextProducts);
-    setProducts((prev) => coreProductsToProject(nextProducts, prev));
+    const nextStoreProducts = coreProductsToProject(nextProducts, productsRef.current);
+    setProducts(nextStoreProducts);
+    setSelectedProduct((prev) => {
+      if (!prev) return prev;
+      const targetId = prev.backendId ?? prev.id;
+      if (targetId == null || targetId === '') return prev;
+      const matched = nextStoreProducts.find(
+        (item) =>
+          String(item.id) === String(targetId) ||
+          String(item.backendId ?? '') === String(targetId)
+      );
+      return matched || prev;
+    });
+    setWishlistItems((prev) =>
+      prev.map((wi) => {
+        const wId = wi.id || wi.product_id;
+        const matched = nextStoreProducts.find(
+          (item) =>
+            String(item.id) === String(wId) ||
+            String(item.backendId ?? '') === String(wId)
+        );
+        return matched
+          ? { ...wi, category: matched.category || '', category_id: matched.category_id ?? null }
+          : wi;
+      })
+    );
     setPoBatches((prev) =>
       prev.map((batch) => {
         const matched = nextProducts.find(
@@ -715,9 +779,9 @@ export default function App() {
       })
       .catch((error) => {
         if (cancelled) return;
-        // Hanya hapus token bila server menolak (401); gangguan jaringan sesaat
+        // Hanya hapus token bila server menolak (401 / akun dinonaktifkan); gangguan jaringan sesaat
         // tidak boleh memutus sesi pengguna.
-        if (error?.status === 401) {
+        if (error?.status === 401 || error?.payload?.code === 'ACCOUNT_INACTIVE') {
           tokenStore.clear();
           setSessionToken(null);
           setIsLoggedIn(false);
@@ -725,6 +789,12 @@ export default function App() {
           if (typeof window !== 'undefined') {
             localStorage.setItem('afathar_is_logged_in', 'false');
             localStorage.removeItem('afathar_current_user');
+          }
+          if (error?.payload?.code === 'ACCOUNT_INACTIVE') {
+            setToast({
+              show: true,
+              message: error?.message || 'Akun Anda telah dinonaktifkan.'
+            });
           }
         }
       });
@@ -734,16 +804,22 @@ export default function App() {
     };
   }, [sessionToken]);
 
-  // Akhiri sesi lokal otomatis bila token JWT kedaluwarsa (HTTP 401) saat tab terbuka
+  // Akhiri sesi lokal otomatis bila token JWT kedaluwarsa (HTTP 401) atau akun dinonaktifkan saat tab terbuka
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const handleUnauthorized = () => {
+    const handleUnauthorized = (event) => {
       tokenStore.clear();
       setSessionToken(null);
       setIsLoggedIn(false);
       setCurrentUser(null);
       localStorage.setItem('afathar_is_logged_in', 'false');
       localStorage.removeItem('afathar_current_user');
+      if (event?.detail?.code === 'ACCOUNT_INACTIVE') {
+        setToast({
+          show: true,
+          message: event.detail.message || 'Akun Anda telah dinonaktifkan.'
+        });
+      }
     };
     window.addEventListener('afathar:unauthorized', handleUnauthorized);
     return () => window.removeEventListener('afathar:unauthorized', handleUnauthorized);
@@ -813,11 +889,23 @@ export default function App() {
           }
         }
 
-        const remoteCategories = mapCategoryNames(snapshot.categories || []);
-        if (remoteCategories.length) setPoCategories(remoteCategories);
+        if (Array.isArray(snapshot.categories)) {
+          hasSyncedCategoriesRef.current = true;
+          setPoCategories(mapCategories(snapshot.categories));
+        } else {
+          try {
+            const catRes = await api.categories();
+            if (Array.isArray(catRes?.data)) {
+              hasSyncedCategoriesRef.current = true;
+              setPoCategories(mapCategories(catRes.data));
+            }
+          } catch {
+            /* ignore category fallback error */
+          }
+        }
 
         const remoteCouriers = (snapshot.couriers || []).map(mapCourier);
-        if (remoteCouriers.length) setAdminCouriers(remoteCouriers);
+        if (Array.isArray(snapshot.couriers)) setAdminCouriers(remoteCouriers);
 
         const remoteBanks = (snapshot.bank_accounts || []).map(mapBankAccount);
         if (remoteBanks.length) setAdminBankAccounts(remoteBanks);
@@ -893,16 +981,21 @@ export default function App() {
     const onVisible = () => {
       if (document.visibilityState === 'visible') syncOrders();
     };
+    const onRefreshMitra = () => {
+      syncOrders();
+    };
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') syncOrders();
     }, 20000);
     window.addEventListener('focus', syncOrders);
+    window.addEventListener('afathar:refresh-mitra', onRefreshMitra);
     document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener('focus', syncOrders);
+      window.removeEventListener('afathar:refresh-mitra', onRefreshMitra);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [sessionToken, currentUser?.roleId, activeRole?.id, currentPage]);
@@ -1009,19 +1102,21 @@ export default function App() {
         const coreDeposits = Array.isArray(snapshot.deposits)
           ? snapshot.deposits.map(mapDepositToCore)
           : [];
-        const depositRows = coreDeposits.map((deposit) => ({
-          id: `l-${deposit.id}`,
-          backendId: deposit.backendId,
-          date: deposit.date,
-          type: 'Deposit',
-          ref: 'Deposit saldo',
-          mitraName: deposit.mitraName,
-          nominal: deposit.nominal,
-          bank: deposit.bank,
-          by: deposit.verifiedBy,
-          status: deposit.status,
-          note: deposit.note
-        }));
+        const depositRows = coreDeposits
+          .filter((deposit) => !deposit.type || deposit.type === 'deposit')
+          .map((deposit) => ({
+            id: `l-${deposit.id}`,
+            backendId: deposit.backendId,
+            date: deposit.date,
+            type: 'Deposit',
+            ref: 'Deposit saldo',
+            mitraName: deposit.mitraName,
+            nominal: deposit.nominal,
+            bank: deposit.bank,
+            by: deposit.verifiedBy,
+            status: deposit.status,
+            note: deposit.note
+          }));
         setPoLedger([...remotePayments.map(mapPaymentToLedger), ...depositRows]);
       }
 
@@ -1035,15 +1130,16 @@ export default function App() {
         setBrands(coreBrandsToProject(coreBrands));
       }
 
-      if (Array.isArray(snapshot.categories) && snapshot.categories.length) {
-        setPoCategories(snapshot.categories.map((c) => c.name || c));
+      if (Array.isArray(snapshot.categories)) {
+        hasSyncedCategoriesRef.current = true;
+        setPoCategories(mapCategories(snapshot.categories));
       }
 
       if (Array.isArray(snapshot.bank_accounts) && snapshot.bank_accounts.length) {
         setAdminBankAccounts(snapshot.bank_accounts.map(mapBankAccount));
       }
 
-      if (Array.isArray(snapshot.couriers) && snapshot.couriers.length) {
+      if (Array.isArray(snapshot.couriers)) {
         setAdminCouriers(snapshot.couriers.map(mapCourier));
       }
 
@@ -1068,16 +1164,21 @@ export default function App() {
     const onVisible = () => {
       if (document.visibilityState === 'visible') syncManagement();
     };
+    const onRefreshManagement = () => {
+      syncManagement();
+    };
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') syncManagement();
     }, 20000);
     window.addEventListener('focus', syncManagement);
+    window.addEventListener('afathar:refresh-management', onRefreshManagement);
     document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener('focus', syncManagement);
+      window.removeEventListener('afathar:refresh-management', onRefreshManagement);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [sessionToken, currentUser?.roleId, activeRole?.id, currentPage]);
@@ -1146,16 +1247,21 @@ export default function App() {
     const onVisible = () => {
       if (document.visibilityState === 'visible') syncMitraProfile();
     };
+    const onRefreshMitra = () => {
+      syncMitraProfile();
+    };
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') syncMitraProfile();
     }, 20000);
     window.addEventListener('focus', syncMitraProfile);
+    window.addEventListener('afathar:refresh-mitra', onRefreshMitra);
     document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener('focus', syncMitraProfile);
+      window.removeEventListener('afathar:refresh-mitra', onRefreshMitra);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [sessionToken, currentUser?.roleId, activeRole?.id, currentPage]);
@@ -1294,6 +1400,20 @@ export default function App() {
     setCurrentPage('product_detail');
   };
 
+  // Pastikan filter kategori terpilih tetap valid saat master kategori berubah
+  useEffect(() => {
+    if (!hasSyncedCategoriesRef.current || !selectedCategory || selectedCategory === 'Semua Kategori') {
+      return;
+    }
+    const target = String(selectedCategory).trim().toLowerCase();
+    const stillExists = storeCategories.some(
+      (cat) => String(cat || '').trim().toLowerCase() === target
+    );
+    if (!stillExists) {
+      setSelectedCategory('');
+    }
+  }, [storeCategories, selectedCategory]);
+
   // Filter & Sort Products
   const processedProducts = useMemo(() => {
     let list = [...products];
@@ -1321,9 +1441,9 @@ export default function App() {
       const q = searchQuery.toLowerCase();
       list = list.filter(
         (p) =>
-          p.title.toLowerCase().includes(q) ||
-          p.brand.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
+          String(p.title || '').toLowerCase().includes(q) ||
+          String(p.brand || '').toLowerCase().includes(q) ||
+          String(p.category || '').toLowerCase().includes(q)
       );
     }
 
@@ -1331,14 +1451,24 @@ export default function App() {
       const q = activeBrandKeyword.toLowerCase();
       list = list.filter(
         (p) =>
-          p.title.toLowerCase().includes(q) ||
-          p.brand.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
+          String(p.title || '').toLowerCase().includes(q) ||
+          String(p.brand || '').toLowerCase().includes(q) ||
+          String(p.category || '').toLowerCase().includes(q)
       );
     }
 
     if (selectedCategory && selectedCategory !== 'Semua Kategori') {
-      list = list.filter((p) => p.category === selectedCategory);
+      const targetCat = String(selectedCategory).trim().toLowerCase();
+      const matchedCatObj = (poCategories || []).find(
+        (c) => String(typeof c === 'object' && c !== null ? c.name : c || '').trim().toLowerCase() === targetCat
+      );
+      const matchedCatId = typeof matchedCatObj === 'object' && matchedCatObj !== null ? matchedCatObj.id : null;
+      list = list.filter((p) => {
+        if (matchedCatId != null && p.category_id != null && Number(p.category_id) === Number(matchedCatId)) {
+          return true;
+        }
+        return String(p.category || '').trim().toLowerCase() === targetCat;
+      });
     }
 
     if (onlySaleFilter) {
@@ -1354,7 +1484,7 @@ export default function App() {
     }
 
     return list;
-  }, [products, selectedBrand, searchQuery, activeBrandKeyword, selectedCategory, onlySaleFilter, sortBy]);
+  }, [products, brands, poCategories, selectedBrand, searchQuery, activeBrandKeyword, selectedCategory, onlySaleFilter, sortBy]);
 
   // Cart & Auth Guard Handlers
   const handleOpenCart = () => {
@@ -1589,8 +1719,8 @@ export default function App() {
       ...newOrder,
       mitraName: currentUser?.name || 'HENI (Bekasi)',
       mitraLevel: currentUser?.level || currentUser?.role || 'Mitra Distributor',
-      mitraCity: newOrder.recipientCity || 'Bekasi',
-      mitraAddress: newOrder.recipientAddress || '',
+      mitraCity: newOrder.aturSebelumKirim ? '' : (newOrder.recipientCity || currentUser?.city || ''),
+      mitraAddress: newOrder.aturSebelumKirim ? '' : (newOrder.recipientAddress || ''),
       mitraPhone: currentUser?.phone || '0812-1999-1888',
       dpPct: schemeDpPct,
       dpNominal,
@@ -1649,7 +1779,7 @@ export default function App() {
           ]);
           setToast({
             show: true,
-            message: `Pesanan ${serverOrder.order_number} tersimpan permanen di backend.`
+            message: `Pesanan ${serverOrder.order_number} berhasil disimpan.`
           });
           // Tarik ulang keranjang dari server untuk memastikan sinkronisasi database
           api.cart.get().then((cRes) => {
@@ -1659,8 +1789,8 @@ export default function App() {
         .catch((error) => {
           setToast({
             show: true,
-            message: `Pesanan dibuat lokal. Sinkronisasi backend gagal: ${
-              error?.message || 'tidak diketahui'
+            message: `Pesanan dibuat, namun gagal tersinkronisasi: ${
+              error?.message || 'terjadi gangguan koneksi'
             }.`
           });
         });
@@ -1676,9 +1806,11 @@ export default function App() {
   };
 
   const handleUpdateMitraOrder = (orderKey, patch) => {
-    if (!orderKey) return;
-    setCoreOrders((prev) =>
-      prev.map((o) => {
+    if (!orderKey) return Promise.resolve();
+    let previousCoreOrders = null;
+    setCoreOrders((prev) => {
+      previousCoreOrders = prev;
+      return prev.map((o) => {
         const matches =
           o.invoice === orderKey ||
           o.orderNo === orderKey ||
@@ -1724,22 +1856,26 @@ export default function App() {
             (s, it) => s + (Number(it.subtotal) || (Number(it.price) || 0) * (Number(it.qty) || 1)),
             0
           );
+          const variant = items.map((i) => i.variant).filter(Boolean).join(' · ') || o.variant;
+          const dpNominal = o.dpStatus === 'ACC' ? Number(o.dpNominal) || 0 : Math.round((subtotal * (Number(o.dpPct) || 30)) / 100);
           updated = {
             ...updated,
             qty,
             subtotal,
-            pelunasanNominal: Math.max(0, subtotal - (Number(o.dpNominal) || 0) - (Number(o.dp2Nominal) || 0)),
+            variant,
+            dpNominal,
+            pelunasanNominal: Math.max(0, subtotal - dpNominal - (Number(o.dp2Nominal) || 0)),
             total: subtotal + (Number(o.ongkir) || 0),
             _projectMeta: { ...(updated._projectMeta || o._projectMeta || {}), items }
           };
         }
         if (patch.ekspedisi) updated.ekspedisi = patch.ekspedisi;
         return updated;
-      })
-    );
+      });
+    });
 
     // Kirim pembaruan pesanan (items, split alamat, kurir, catatan) secara permanen ke backend
-    if (tokenStore.get()) {
+    if (tokenStore.get() && !patch._skipServerSync) {
       const targetOrder = coreOrders.find(
         (o) =>
           o.invoice === orderKey ||
@@ -1757,14 +1893,14 @@ export default function App() {
       const payload = {};
       if (patch.items) {
         payload.items = patch.items.map((it) => ({
-          product_variant_id: it.variantId || it.product_variant_id || null,
-          product_id: it.productId || it.product_id || null,
+          product_variant_id: dbId(it.variantId || it.product_variant_id) || null,
+          product_id: dbId(it.productId || it.product_id) || null,
           model: it.variation || it.model || null,
           variation: it.variation || it.model || null,
           size: it.size || null,
           color: it.color || null,
           quantity: Math.max(1, Number(it.qty) || 1),
-          unit_price: Number(it.price) || 0,
+          unit_price: Number(it.basePrice || it.price) || 0,
           fee: Number(it.fee) || 0,
           discount_nominal: Number(it.discountNominal) || 0,
           addon_nominal: Number(
@@ -1778,7 +1914,7 @@ export default function App() {
                 (Number(it.discountNominal) || 0) +
                 Number(it.addonNominal ?? ((Number(it.addon) || 0) * Math.max(1, Number(it.qty) || 1)))
             ),
-          address_id: it.addressId || it.address_id || null,
+          address_id: dbId(it.addressId || it.address_id) || null,
           splits: Array.isArray(it.splits) ? it.splits : []
         }));
         payload.is_split_address = patch.items.some((it) => it.splits && it.splits.length > 0);
@@ -1792,27 +1928,41 @@ export default function App() {
       const isAdmin = ['owner', 'finance', 'marketing'].some((r) => rawRole.includes(r));
       const updateFn = isAdmin ? api.management.updateOrder : api.updateOrder;
 
-      updateFn(targetId, payload)
-        .then((response) => {
-          const serverOrder = response?.data;
-          if (serverOrder) {
-            const mappedCore = projectOrderToCore(
-              mapOrderToProjectOrder(serverOrder, currentUser || {}),
-              { currentUser, seedMitra: poSeed.mitra, products }
-            );
-            setCoreOrders((prev) =>
-              prev.map((o) =>
-                o.invoice === mappedCore.invoice || o.orderNo === mappedCore.orderNo || String(o.id) === String(mappedCore.id)
-                  ? mappedCore
-                  : o
-              )
-            );
-          }
-        })
-        .catch((err) => {
-          console.warn('Gagal menyimpan pembaruan pesanan ke server:', err);
-        });
+      if (Object.keys(payload).length > 0) {
+        return updateFn(targetId, payload)
+          .then((response) => {
+            const serverOrder = response?.data;
+            if (serverOrder) {
+              const mappedCore = projectOrderToCore(
+                mapOrderToProjectOrder(serverOrder, currentUser || {}),
+                { currentUser, seedMitra: poSeed.mitra, products }
+              );
+              setCoreOrders((prev) =>
+                prev.map((o) =>
+                  o.invoice === mappedCore.invoice || o.orderNo === mappedCore.orderNo || String(o.id) === String(mappedCore.id)
+                    ? mappedCore
+                    : o
+                )
+              );
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+              }
+            }
+            return response;
+          })
+          .catch((err) => {
+            if (previousCoreOrders) {
+              setCoreOrders(previousCoreOrders);
+            }
+            setToast({
+              show: true,
+              message: err?.message || 'Gagal menyimpan pembaruan pesanan.'
+            });
+            throw err;
+          });
+      }
     }
+    return Promise.resolve();
   };
 
   const handleUpdateAvatar = async (newAvatar, fileObj = null) => {
@@ -1894,7 +2044,7 @@ export default function App() {
         }
         setToast({
           show: true,
-          message: 'Informasi profil berhasil disimpan ke database backend.'
+          message: 'Informasi profil berhasil disimpan.'
         });
         return;
       } catch (err) {
@@ -2345,11 +2495,14 @@ export default function App() {
             onUploadPayment={handleUploadPayment}
             onDepositSubmit={handleDepositSubmit}
             onPayWithDeposit={handlePayWithDeposit}
-            orders={mitraOrders.filter(
-              (o) =>
+            orders={mitraOrders.filter((o) => {
+              const uId = currentUser?.id ? `m-${currentUser.id}` : '';
+              if (uId && o.mitraId) return String(o.mitraId) === uId;
+              return (
                 !o.mitraName ||
                 o.mitraName.toUpperCase().includes((currentUser?.name || 'Mitra').toUpperCase())
-            )}
+              );
+            })}
             adminBankAccounts={publicBankAccounts}
             adminCouriers={adminCouriers}
             onUpdateOrder={handleUpdateMitraOrder}
@@ -2394,6 +2547,9 @@ export default function App() {
             onChangeBankAccounts={setAdminBankAccounts}
             onChangeCouriers={setAdminCouriers}
             onPrintInvoice={(order) => openInvoicePrintTab(order, publicBankAccounts)}
+            serverNotifications={notifications}
+            onMarkNotificationRead={(n) => handleNotificationClick(n)}
+            onMarkAllNotificationsRead={handleMarkAllNotifRead}
           />
         )}
 
@@ -2426,6 +2582,9 @@ export default function App() {
             onChangeLedger={setPoLedger}
             onChangeSettings={setPoSettings}
             onPrintInvoice={(order) => openInvoicePrintTab(order, publicBankAccounts)}
+            serverNotifications={notifications}
+            onMarkNotificationRead={(n) => handleNotificationClick(n)}
+            onMarkAllNotificationsRead={handleMarkAllNotifRead}
           />
         )}
 
@@ -2450,10 +2609,14 @@ export default function App() {
             onChangeOrders={setCoreOrders}
             onChangeMitra={setPoMitra}
             onChangeTeam={setPoTeam}
+            onChangeDeposits={setPoDeposits}
             onChangePaymentRequests={setPoPaymentRequests}
             onChangeLedger={setPoLedger}
             onChangeSettings={setPoSettings}
             onPrintInvoice={(order) => openInvoicePrintTab(order, publicBankAccounts)}
+            serverNotifications={notifications}
+            onMarkNotificationRead={(n) => handleNotificationClick(n)}
+            onMarkAllNotificationsRead={handleMarkAllNotifRead}
           />
         )}
 

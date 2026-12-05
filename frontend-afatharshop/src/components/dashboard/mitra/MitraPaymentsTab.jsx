@@ -1,29 +1,47 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { SearchIcon, XIcon, EyeIcon } from '../../Icons';
 import { api, mediaUrl } from '../../../services/api';
+import { formatRupiah } from '../../../utils/formatRupiah';
 
 export default function MitraPaymentsTab({ orders = [], payments: paymentsProp = [] }) {
   const [selectedProof, setSelectedProof] = useState(null);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [remotePayments, setRemotePayments] = useState([]);
+  const [remotePayments, setRemotePayments] = useState(() =>
+    Array.isArray(paymentsProp) ? paymentsProp : []
+  );
+
+  useEffect(() => {
+    if (Array.isArray(paymentsProp)) {
+      setRemotePayments(paymentsProp);
+    }
+  }, [paymentsProp]);
 
   useEffect(() => {
     let cancelled = false;
-    api.my.payments()
-      .then((res) => {
-        if (!cancelled && Array.isArray(res?.data)) {
-          setRemotePayments(res.data);
-        }
-      })
-      .catch(() => {});
+    const fetchPayments = () => {
+      api.my.payments()
+        .then((res) => {
+          if (!cancelled && Array.isArray(res?.data)) {
+            setRemotePayments(res.data);
+          }
+        })
+        .catch(() => {});
+    };
+    fetchPayments();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('afathar:refresh-mitra', fetchPayments);
+    }
     return () => {
       cancelled = true;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('afathar:refresh-mitra', fetchPayments);
+      }
     };
   }, []);
 
   const normalizedRemote = useMemo(() => {
-    const list = remotePayments.length ? remotePayments : paymentsProp;
+    const list = remotePayments;
     return (list || []).map((p) => {
       const isAcc = p.status === 'disetujui' || p.status === 'ACC' || p.status === 'lunas';
       const isTolak = p.status === 'ditolak';
@@ -148,8 +166,8 @@ export default function MitraPaymentsTab({ orders = [], payments: paymentsProp =
       <div className="bg-[#6B1416] text-white rounded-3xl p-5 sm:p-6 shadow-sm flex items-center justify-between">
         <div>
           <p className="text-xs text-rose-100 font-medium">✓ Total Sudah Dibayar</p>
-          <h3 className="text-2xl sm:text-3xl font-extrabold mt-1 tracking-tight">
-            Rp {Number(totalPaid || 0).toLocaleString('id-ID')}
+          <h3 className="text-2xl sm:text-3xl font-extrabold mt-1 tracking-tight whitespace-nowrap tabular-nums">
+            {formatRupiah(totalPaid)}
           </h3>
           <p className="text-xs text-rose-100/90 mt-1">{totalCount} pembayaran</p>
         </div>
@@ -245,9 +263,9 @@ export default function MitraPaymentsTab({ orders = [], payments: paymentsProp =
                     </div>
 
                     {/* Right: Amount & Detail */}
-                    <div className="text-right sm:self-center">
-                      <p className="font-bold text-stone-900 text-sm">
-                        Rp {Number(item.amount || 0).toLocaleString('id-ID')}
+                    <div className="text-right sm:self-center shrink-0">
+                      <p className="font-bold text-stone-900 text-sm whitespace-nowrap tabular-nums">
+                        {formatRupiah(item.amount)}
                       </p>
                       <button
                         onClick={() => setSelectedProof(item)}
@@ -323,8 +341,8 @@ export default function MitraPaymentsTab({ orders = [], payments: paymentsProp =
               <div className="bg-stone-50 p-3 rounded-xl border border-stone-200 space-y-1">
                 <p className="font-bold text-stone-800">{selectedProof.title}</p>
                 <p className="text-[11px] font-mono text-stone-500">{selectedProof.inv}</p>
-                <p className="text-emerald-700 font-bold text-sm">
-                  Nominal: Rp {Number(selectedProof.amount || 0).toLocaleString('id-ID')}
+                <p className="text-emerald-700 font-bold text-sm whitespace-nowrap tabular-nums">
+                  Nominal: {formatRupiah(selectedProof.amount)}
                 </p>
                 <span className="inline-block mt-1 px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full text-[10px] font-bold">
                   {selectedProof.status}

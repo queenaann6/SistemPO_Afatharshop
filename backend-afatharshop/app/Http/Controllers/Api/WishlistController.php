@@ -37,7 +37,8 @@ class WishlistController extends Controller
                 'brand_id'    => $p->brand_id,
                 'price'       => (float) ($p->variants->min('price') ?? $p->price ?? 0),
                 'image'       => $p->image,
-                'category'    => $p->category?->name ?? 'Katalog',
+                'category'    => $p->category?->name ?? '',
+                'category_id' => $p->category_id,
                 'status'      => $p->status,
                 'created_at'  => $w->created_at?->toIso8601String(),
             ];

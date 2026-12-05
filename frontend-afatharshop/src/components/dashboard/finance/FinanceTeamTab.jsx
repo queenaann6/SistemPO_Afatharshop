@@ -55,11 +55,11 @@ export default function FinanceTeamTab({
             <tr>
               <th className={TH}>Nama</th>
               <th className={TH}>Email</th>
-              <th className={TH}>Peran</th>
+              <th className={`${TH} text-center`}>Peran</th>
               <th className={TH}>Telepon</th>
               <th className={TH}>Dibuat</th>
-              <th className={TH}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -70,19 +70,19 @@ export default function FinanceTeamTab({
                   <p className="text-[10px] text-gray-400">oleh {u.createdBy || 'System'}</p>
                 </td>
                 <td className={TD}>{u.email}</td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   <Badge tone={u.role === 'finance' ? 'emerald' : u.role === 'marketing' ? 'red' : 'amber'}>
                     {roleLabel(u.role)}
                   </Badge>
                 </td>
-                <td className={TD}>{u.phone || ' — '}</td>
+                <td className={TD}>{u.phone || '—'}</td>
                 <td className={TD}>{fmtDate(u.createdAt)}</td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   <Badge tone={u.active ? 'emerald' : 'gray'}>{u.active ? 'Aktif' : 'Nonaktif'}</Badge>
                 </td>
-                <td className={`${TD} text-right`}>
+                <td className={`${TD} text-center`}>
                   {canManageTeam && u.role !== 'owner' ? (
-                    <div className="flex items-center justify-end gap-1.5">
+                    <div className="flex items-center justify-center gap-1.5">
                       <Button
                         size="xs"
                         variant="outline"

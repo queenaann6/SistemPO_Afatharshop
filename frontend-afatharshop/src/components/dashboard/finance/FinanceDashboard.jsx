@@ -66,6 +66,7 @@ import {
   Toolbar,
   addDays,
   addressText,
+  buildOngkirModalState,
   buildWA,
   copyText,
   createSeedData,
@@ -78,20 +79,24 @@ import {
   invoicePatchToServer,
   isBrandMatch,
   isPaid,
+  isPlaceholderCourier,
   levelTone,
   nextAction,
   num,
   orderOutstanding,
   orderPaid,
   orderPatchToServer,
+  orderShippingTargets,
   orderStage,
   poClosingToday,
   prSteps,
   preqTone,
   roleLabel,
   rp,
+  splitAddressGroups,
   stageMeta,
   sumBy,
+  syncCourierOptions,
   todayISO,
   uid,
   useDataState,
@@ -205,7 +210,10 @@ export default function FinanceDashboard({
   onChangeCouriers,
   onChangeLedger,
   onChangeSettings,
-  onPrintInvoice
+  onPrintInvoice,
+  serverNotifications = [],
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead
 }) {
   const me = currentUser || DEFAULT_USER;
   const seed = useMemo(() => createSeedData(), []);
@@ -334,9 +342,13 @@ export default function FinanceDashboard({
     [orders]
   );
   const pendingOngkir = useMemo(() => orders.filter((o) => o.ongkirStatus === PAY.MENUNGGU), [orders]);
-  const pendingDeposit = useMemo(
-    () => deposits.filter((d) => d.status === PAY.MENUNGGU),
+  const topUpDeposits = useMemo(
+    () => deposits.filter((d) => !d.type || d.type === 'deposit'),
     [deposits]
+  );
+  const pendingDeposit = useMemo(
+    () => topUpDeposits.filter((d) => d.status === PAY.MENUNGGU),
+    [topUpDeposits]
   );
   const totalPendingDocs =
     pendingDp.length + pendingDp2.length + pendingPelunasan.length + pendingOngkir.length + pendingDeposit.length;
@@ -347,11 +359,15 @@ export default function FinanceDashboard({
     sumBy(pendingOngkir, (o) => o.ongkir) +
     sumBy(pendingDeposit, (d) => d.nominal);
 
-  const activeOrders = useMemo(
-    () => orders.filter((o) => !['selesai', 'ditolak', 'baru'].includes(orderStage(o))),
+  const validOrders = useMemo(
+    () => orders.filter((o) => !o.deletedAt && o.marketingStatus !== MKT.TOLAK),
     [orders]
   );
-  const piutang = useMemo(() => sumBy(activeOrders, (o) => orderOutstanding(o)), [activeOrders]);
+  const activeOrders = useMemo(
+    () => orders.filter((o) => !o.deletedAt && !['selesai', 'ditolak', 'baru'].includes(orderStage(o))),
+    [orders]
+  );
+  const piutang = useMemo(() => sumBy(validOrders, (o) => orderOutstanding(o)), [validOrders]);
 
   const needOngkir = useMemo(
     () =>
@@ -360,7 +376,7 @@ export default function FinanceDashboard({
           o.marketingStatus !== MKT.TOLAK &&
           orderStage(o) === 'ongkir' &&
           effectiveProd(o) === PROD.READY &&
-          hasAddress(o)
+          (hasAddress(o) || splitAddressGroups(o).length > 0)
       ),
     [orders]
   );
@@ -386,8 +402,13 @@ export default function FinanceDashboard({
 
   const verifRows = useMemo(() => {
     if (activeMenu === 'verif_deposit') {
-      return deposits.map((d) => {
-        const m = mitra.find((x) => x.id === d.mitraId || x.name === d.mitraName);
+      return topUpDeposits.map((d) => {
+        const m = mitra.find(
+          (x) =>
+            x.id === d.mitraId ||
+            (dbId(x) && dbId(x) === dbId(d.mitraId)) ||
+            String(x.name || '').trim().toLowerCase() === String(d.mitraName || '').trim().toLowerCase()
+        );
         return {
           key: d.id,
           ref: 'Deposit',
@@ -424,7 +445,7 @@ export default function FinanceDashboard({
         order: o
       }))
       .sort((a, b) => Number(b.status === PAY.MENUNGGU) - Number(a.status === PAY.MENUNGGU));
-  }, [activeMenu, verifMeta, orders, deposits, mitra]);
+  }, [activeMenu, verifMeta, orders, topUpDeposits, mitra]);
 
   const verifCounts = useMemo(
     () => ({
@@ -504,11 +525,11 @@ export default function FinanceDashboard({
 
   const agingRows = useMemo(() => {
     const today = todayISO();
-    return orders
-      .filter((o) => o.marketingStatus !== MKT.TOLAK && orderOutstanding(o) > 0 && orderStage(o) !== 'baru')
+    return validOrders
+      .filter((o) => orderOutstanding(o) > 0)
       .map((o) => {
         const due = addDays(o.date, settings.pelunasanDueDays || 7);
-        const late = diffDays(today, due);
+        const late = orderStage(o) === 'baru' ? 0 : diffDays(today, due);
         return { ...o, due, late: late > 0 ? late : 0, outstanding: orderOutstanding(o) };
       })
       .filter((o) => {
@@ -516,7 +537,7 @@ export default function FinanceDashboard({
         return !q || `${o.invoice} ${o.mitraName} ${o.produk}`.toLowerCase().includes(q);
       })
       .sort((a, b) => b.late - a.late);
-  }, [orders, settings.pelunasanDueDays, reminderSearch]);
+  }, [validOrders, settings.pelunasanDueDays, reminderSearch]);
 
   const rekapGroups = useMemo(() => {
     const keyFn =
@@ -580,8 +601,15 @@ export default function FinanceDashboard({
     const today = todayISO();
 
     const financeOrders = orders.filter((o) => o.marketingStatus !== MKT.TOLAK);
-    const companyFeeOf = (o) =>
-      num(o.feeCompanyNominal) || Math.max(0, num(o.brandDiscountNominal) - num(o.feeMitraNominal));
+    // Revisi Omzet & Fee:
+    //   Total Harga Jual = harga bruto (subtotal + fee mitra)
+    //   Harga Setor Pusat = Total Harga Jual − Diskon Pusat
+    //   Harga Jual ke Mitra = Total Harga Jual − Diskon Mitra (= subtotal)
+    //   Fee Kami = Harga Jual ke Mitra − Harga Setor Pusat
+    const totalJualOf = (o) => num(o.gross) || num(o.subtotal) + num(o.feeMitraNominal);
+    const jualMitraOf = (o) => num(o.subtotal);
+    const setorPusatOf = (o) => totalJualOf(o) - num(o.brandDiscountNominal);
+    const companyFeeOf = (o) => jualMitraOf(o) - setorPusatOf(o);
     const brandDiscPctOf = (name) => {
       const brand = (brands || []).find(
         (b) => isBrandMatch(b.name, name)
@@ -589,7 +617,9 @@ export default function FinanceDashboard({
       return num(brand?.discountValue ?? brand?.discountDBAll);
     };
 
-    const totalOmzet = sumBy(financeOrders, (o) => num(o.subtotal) || num(o.total));
+    const totalOmzet = sumBy(financeOrders, totalJualOf);
+    const totalPusat = sumBy(financeOrders, setorPusatOf);
+    const totalJualMitra = sumBy(financeOrders, jualMitraOf);
     const totalPaid = sumBy(financeOrders, (o) => orderPaid(o));
     const totalOutstanding = sumBy(financeOrders, (o) => orderOutstanding(o));
     const totalBrandDisc = sumBy(financeOrders, (o) => num(o.brandDiscountNominal));
@@ -602,7 +632,7 @@ export default function FinanceDashboard({
         brandDiscPctOf(key),
         list.length,
         sumBy(list, (o) => num(o.qty)),
-        sumBy(list, (o) => num(o.subtotal)),
+        sumBy(list, totalJualOf),
         sumBy(list, (o) => num(o.brandDiscountNominal)),
         sumBy(list, (o) => num(o.feeMitraNominal)),
         sumBy(list, companyFeeOf)
@@ -611,7 +641,7 @@ export default function FinanceDashboard({
 
     const levelRecap = LEVELS.map((levelName) => {
       const list = financeOrders.filter((o) => (o.level || o.mitraLevel) === levelName);
-      const omzet = sumBy(list, (o) => num(o.subtotal));
+      const omzet = sumBy(list, totalJualOf);
       const company = sumBy(list, companyFeeOf);
       return [
         levelName,
@@ -637,7 +667,7 @@ export default function FinanceDashboard({
           info?.phone || list[0]?.mitraPhone || '',
           list.length,
           sumBy(list, (o) => num(o.qty)),
-          sumBy(list, (o) => num(o.subtotal)),
+          sumBy(list, totalJualOf),
           sumBy(list, (o) => orderPaid(o)),
           sumBy(list, (o) => orderOutstanding(o)),
           sumBy(list, (o) => num(o.feeMitraNominal)),
@@ -649,15 +679,17 @@ export default function FinanceDashboard({
     const summaryRows = [
       ['Total Invoice', financeOrders.length],
       ['Total Qty', sumBy(financeOrders, (o) => num(o.qty))],
-      ['Omzet (Rp)', totalOmzet],
+      ['Omzet / Total Harga Jual (Rp)', totalOmzet],
+      ['Harga Setor Pusat (Rp)', totalPusat],
+      ['Harga Jual ke Mitra (Rp)', totalJualMitra],
       ['Total Dibayar (Rp)', totalPaid],
       ['Piutang (Rp)', totalOutstanding],
       ['Kas Masuk Verified (Rp)', kasMasuk],
       ['Kas Keluar Transfer (Rp)', kasKeluar],
       ['Saldo Kas (Rp)', kasMasuk - kasKeluar],
-      ['Diskon Pabrik (Rp)', totalBrandDisc],
-      ['Fee Mitra (Rp)', totalFeeMitra],
-      ['Fee Perusahaan (Rp)', totalFeeCompany]
+      ['Diskon Pusat / Pabrik (Rp)', totalBrandDisc],
+      ['Diskon Mitra / Fee Mitra (Rp)', totalFeeMitra],
+      ['Fee Kami (Rp)', totalFeeCompany]
     ];
 
     return [
@@ -678,7 +710,7 @@ export default function FinanceDashboard({
         desc: 'Semua pesanan PO: nilai, diskon pabrik, fee mitra & perusahaan, DP, pelunasan, ongkir, sisa tagihan, tahap, dan resi.',
         headers: [
           'Invoice', 'Tanggal', 'Mitra', 'Level', 'Brand', 'Produk', 'Varian', 'Qty',
-          'Nilai (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)',
+          'Nilai (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)',
           'DP (Rp)', 'Status DP', 'Pelunasan (Rp)', 'Status Pelunasan',
           'Ongkir (Rp)', 'Status Ongkir', 'Sisa (Rp)', 'Tahap', 'Resi'
         ],
@@ -711,10 +743,10 @@ export default function FinanceDashboard({
         id: 'rekap_brand',
         label: 'Rekap per Brand',
         sheetName: 'Rekap Brand',
-        desc: 'Omzet, diskon pabrik, fee mitra, dan fee perusahaan per brand.',
+        desc: 'Omzet (total harga jual), diskon pusat, fee mitra, dan fee kami per brand.',
         headers: [
           'Brand', 'Diskon Pabrik (%)', 'Invoice', 'Qty', 'Omzet (Rp)',
-          'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)'
+          'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)'
         ],
         numericCols: [1, 2, 3, 4, 5, 6, 7],
         currencyCols: [4, 5, 6, 7],
@@ -726,10 +758,10 @@ export default function FinanceDashboard({
         id: 'rekap_fee_level',
         label: 'Rekap Fee per Level',
         sheetName: 'Rekap Fee Level',
-        desc: 'Keuntungan perusahaan per level mitra: diskon pabrik dikurangi fee mitra.',
+        desc: 'Fee kami per level mitra: Harga Jual ke Mitra − Harga Setor Pusat.',
         headers: [
           'Level', 'Invoice', 'Qty', 'Omzet (Rp)', 'Diskon Pabrik (Rp)',
-          'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)', 'Margin Fee (%)'
+          'Fee Mitra (Rp)', 'Fee Kami (Rp)', 'Margin Fee (%)'
         ],
         numericCols: [1, 2, 3, 4, 5, 6, 7],
         currencyCols: [3, 4, 5, 6],
@@ -755,7 +787,7 @@ export default function FinanceDashboard({
         desc: 'Data mitra beserta omzet, pembayaran, piutang, dan kontribusi fee.',
         headers: [
           'Mitra', 'Level', 'Kota', 'Telepon', 'Invoice', 'Qty', 'Omzet (Rp)',
-          'Dibayar (Rp)', 'Piutang (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)'
+          'Dibayar (Rp)', 'Piutang (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)'
         ],
         numericCols: [4, 5, 6, 7, 8, 9, 10],
         currencyCols: [6, 7, 8, 9, 10],
@@ -787,7 +819,15 @@ export default function FinanceDashboard({
   const mitraRows = useMemo(
     () =>
       mitra.map((m) => {
-        const list = orders.filter((o) => o.mitraId === m.id || o.mitraName === m.name);
+        const mName = String(m.name || '').trim().toLowerCase();
+        const list = orders.filter(
+          (o) =>
+            !o.deletedAt &&
+            o.marketingStatus !== MKT.TOLAK &&
+            (o.mitraId === m.id ||
+              (dbId(o.mitraId) && dbId(o.mitraId) === dbId(m)) ||
+              (o.mitraName && mName && String(o.mitraName).trim().toLowerCase() === mName))
+        );
         return {
           ...m,
           invoiceCount: list.length,
@@ -843,6 +883,29 @@ export default function FinanceDashboard({
 
   const notifications = useMemo(
     () => [
+      ...(Array.isArray(serverNotifications) ? serverNotifications : []).slice(0, 12).map((sn) => {
+        const orderMatch = String(sn.sub || sn.title || '').match(/(?:PO|INV)-[A-Z0-9-]+/i);
+        const matchedOrder = orderMatch
+          ? orders.find((o) => String(o.invoice || '').toUpperCase() === orderMatch[0].toUpperCase())
+          : null;
+        return {
+          id: `srv-${sn.id}`,
+          title: sn.title,
+          sub: sn.sub,
+          tone: sn.tone || 'blue',
+          unread: !sn.read,
+          onRead: () => onMarkNotificationRead?.(sn),
+          onClick: () => {
+            onMarkNotificationRead?.(sn);
+            if (matchedOrder) {
+              setDetailInvoice(matchedOrder.invoice);
+              setActiveMenu('pesanan');
+            } else {
+              setActiveMenu('pesanan');
+            }
+          }
+        };
+      }),
       ...closingPo.map((p) => ({
         id: `po-close-${p.id}`,
         title: `${p.title} ${p.daysLeft === 0 ? 'tutup PO hari ini' : `lewat jadwal ${Math.abs(p.daysLeft)} hari`}`,
@@ -899,7 +962,7 @@ export default function FinanceDashboard({
         }
       }))
     ],
-    [closingPo, pendingDp, pendingDp2, pendingPelunasan, pendingOngkir, pendingPr, mitra]
+    [serverNotifications, orders, closingPo, pendingDp, pendingDp2, pendingPelunasan, pendingOngkir, pendingPr, mitra]
   );
 
   const menus = useMemo(
@@ -1015,10 +1078,10 @@ export default function FinanceDashboard({
 
   /* --------------------------------------------------------------- handlers */
   const serverFail = (err, action) =>
-    toast(`${action} gagal: ${err?.message || 'server tidak merespons.'}`, 'error');
+    toast(`${action} gagal: ${err?.message || 'terjadi gangguan koneksi.'}`, 'error');
 
   const notOnServer = (label) =>
-    toast(`${label} ini belum tersimpan di server. Tambahkan lewat portal lebih dulu.`, 'error');
+    toast(`${label} belum tersimpan. Silakan tambahkan lebih dulu.`, 'error');
 
   const patchOrder = async (invoice, patch) => {
     const matched = orders.find((o) => o.invoice === invoice);
@@ -1041,6 +1104,9 @@ export default function FinanceDashboard({
           o.invoice === invoice ? { ...o, ...patch, ...(serverMoney || {}) } : o
         )
       );
+      if (Object.keys(body).length && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+      }
       return true;
     } catch (err) {
       serverFail(err, invoiceBody ? `Perubahan invoice ${invoice}` : `Perubahan status ${invoice}`);
@@ -1249,55 +1315,87 @@ export default function FinanceDashboard({
     if (row.deposit) {
       const dep = row.deposit;
       const targetId = dep.backendId || dep.id;
+      let depRes = null;
       if (targetId && !String(targetId).startsWith('dep-')) {
         try {
-          await api.management.verifyDeposit(targetId, { status: 'ACC' });
+          depRes = await api.management.verifyDeposit(targetId, { status: 'ACC' });
         } catch (err) {
           return serverFail(err, `Verifikasi deposit ${dep.mitraName}`);
         }
       }
+      const serverBal = depRes?.data?.balance_after;
       commitDeposits((prev) =>
         prev.map((d) =>
           d.id === dep.id
-            ? { ...d, status: PAY.ACC, verifiedBy: me.name, verifiedAt: todayISO() }
+            ? {
+                ...d,
+                status: PAY.ACC,
+                verifiedBy: me.name,
+                verifiedAt: todayISO(),
+                ...(serverBal !== undefined && serverBal !== null ? { balanceAfter: num(serverBal) } : {})
+              }
             : d
         )
       );
-      const target = mitra.find((m) => m.id === dep.mitraId || m.name === dep.mitraName);
+      const depMitraName = String(dep.mitraName || '').trim().toLowerCase();
+      const target = mitra.find(
+        (m) =>
+          m.id === dep.mitraId ||
+          (dbId(m) && dbId(m) === dbId(dep.mitraId)) ||
+          (depMitraName && String(m.name || '').trim().toLowerCase() === depMitraName)
+      );
       if (target) {
         commitMitra((prev) =>
-          prev.map((m) => (m.id === target.id ? { ...m, deposit: num(m.deposit) + num(dep.nominal) } : m))
+          prev.map((m) =>
+            m.id === target.id
+              ? {
+                  ...m,
+                  deposit: serverBal !== undefined && serverBal !== null ? num(serverBal) : num(m.deposit) + num(dep.nominal)
+                }
+              : m
+          )
         );
       }
-      commitLedger((prev) => [
-        {
-          id: uid('l'),
+      commitLedger((prev) => {
+        const ledgerId = dep.backendId ? `l-dep-${dep.backendId}` : uid('l');
+        const rowEntry = {
+          id: ledgerId,
+          backendId: dep.backendId ?? null,
           date: todayISO(),
           type: 'Deposit',
-          ref: '-',
+          ref: 'Deposit saldo',
           mitraName: dep.mitraName,
           nominal: num(dep.nominal),
           bank: dep.bank || '-',
           by: me.name,
           status: PAY.ACC,
           note: 'Verifikasi deposit mitra'
-        },
-        ...prev
-      ]);
+        };
+        const filtered = prev.filter(
+          (x) =>
+            x.id !== ledgerId &&
+            !(dep.backendId && x.type === 'Deposit' && Number(x.backendId) === Number(dep.backendId))
+        );
+        return [rowEntry, ...filtered];
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+      }
       toast(`Deposit ${dep.mitraName} ${rp(dep.nominal)} diverifikasi. Saldo mitra bertambah.`);
     } else {
       const o = row.order;
       const pid = row.paymentId || row.backendPaymentId || o?.[verifMeta.paymentIdKey] || null;
+      const isGoodsReady = effectiveProd(o) === PROD.READY;
       const ongkirCleared = num(o.ongkir) === 0 || o.ongkirStatus === PAY.ACC;
       const localPatch = {
         [verifMeta.statusKey]: PAY.ACC,
-        ...(verifMeta.kind === 'Pelunasan' && ongkirCleared ? { ongkirStatus: PAY.ACC, shipStatus: SHIP.SIAP } : {}),
-        ...(verifMeta.kind === 'Ongkir' && o.pelunasanStatus === PAY.ACC ? { shipStatus: SHIP.SIAP } : {}),
+        ...(isGoodsReady && verifMeta.kind === 'Pelunasan' && ongkirCleared ? { ongkirStatus: PAY.ACC, shipStatus: SHIP.SIAP } : {}),
+        ...(isGoodsReady && verifMeta.kind === 'Ongkir' && o.pelunasanStatus === PAY.ACC ? { shipStatus: SHIP.SIAP } : {}),
         [verifMeta.verifiedByKey]: me.name,
         [verifMeta.verifiedAtKey]: todayISO(),
         [verifMeta.noteKey]: '',
         status:
-          verifMeta.kind === 'DP' || verifMeta.kind === 'DP 2'
+          verifMeta.kind === 'DP' || verifMeta.kind === 'DP 2' || !isGoodsReady
             ? 'Produksi'
             : verifMeta.kind === 'Pelunasan'
               ? (ongkirCleared ? 'Siap Kirim' : 'Menunggu Pembayaran Ongkir')
@@ -1330,9 +1428,11 @@ export default function FinanceDashboard({
         if (!ok) return;
       }
 
-      commitLedger((prev) => [
-        {
-          id: uid('l'),
+      commitLedger((prev) => {
+        const ledgerId = pid ? `l-${pid}` : uid('l');
+        const rowEntry = {
+          id: ledgerId,
+          backendId: pid && !String(pid).startsWith('p-') ? pid : null,
           date: todayISO(),
           type: verifMeta.kind,
           ref: o.invoice,
@@ -1342,9 +1442,17 @@ export default function FinanceDashboard({
           by: me.name,
           status: PAY.ACC,
           note: 'Verifikasi finance'
-        },
-        ...prev
-      ]);
+        };
+        const filtered = prev.filter(
+          (x) =>
+            x.id !== ledgerId &&
+            !(pid && !String(pid).startsWith('p-') && x.type !== 'Deposit' && Number(x.backendId) === Number(pid))
+        );
+        return [rowEntry, ...filtered];
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+      }
       toast(`${verifMeta.kind} ${o.invoice} diverifikasi ACC.`);
     }
     setConfirmModal(null);
@@ -1424,35 +1532,196 @@ export default function FinanceDashboard({
   };
 
   const openWA = (o, kind) => {
-    const text = buildWA(kind, o, { ...settings, banks: bankAccounts });
+    const text = buildWA(kind, o, { ...settings, senderName: me?.name || settings?.senderName, banks: bankAccounts });
     window.open(waLink(o.phone, text), '_blank');
   };
 
   const saveOngkir = async (e) => {
     e.preventDefault();
     const { order, form } = ongkirModal;
-    if (!form.ekspedisi) return toast('Pilih ekspedisi terlebih dahulu.', 'error');
-    if (!num(form.ongkir)) return toast('Nominal ongkir harus lebih dari 0.', 'error');
+    const targets = orderShippingTargets(order);
+    const hasSplitTargets = targets.some((t) => t.isSplit);
+
+    if (!hasSplitTargets) {
+      if (!form.ekspedisi || isPlaceholderCourier(form.ekspedisi)) {
+        return toast('Pilih ekspedisi terlebih dahulu.', 'error');
+      }
+      if (!num(form.ongkir)) return toast('Nominal ongkir harus lebih dari 0.', 'error');
+      const ok = await patchOrder(order.invoice, {
+        ongkir: num(form.ongkir),
+        ekspedisi: form.ekspedisi,
+        weight: num(form.weight),
+        shippingNote: form.note || '',
+        ongkirAt: todayISO(),
+        ongkirStatus: PAY.BELUM,
+        status: order.pelunasanStatus === PAY.ACC ? 'Menunggu Pembayaran Ongkir' : 'Menunggu Pelunasan'
+      });
+      if (!ok) return;
+      setOngkirModal(null);
+      toast(`Ongkir ${order.invoice} tersimpan. Mitra dapat melakukan pembayaran.`);
+      return;
+    }
+
+    const selectedSet = new Set(
+      Array.isArray(form.selectedKeys) && form.selectedKeys.length > 0
+        ? form.selectedKeys
+        : targets.map((t) => t.key)
+    );
+    if (selectedSet.size === 0) {
+      return toast('Pilih minimal satu alamat yang akan diinput ongkirnya.', 'error');
+    }
+
+    const resolvedPerTarget = {};
+    for (const t of targets) {
+      const entry = form.byTarget?.[t.key] || {};
+      const isSelected = selectedSet.has(t.key);
+      const eks = isSelected
+        ? String(entry.ekspedisi ?? t.courierName ?? '').trim()
+        : String(t.courierName || entry.ekspedisi || '').trim();
+      const ongkirVal = isSelected ? num(entry.ongkir) : num(t.ongkir);
+      const weightVal = isSelected ? num(entry.weight) : num(t.weight);
+      const noteVal = isSelected ? String(entry.note ?? '').trim() : String(t.shippingNote || '').trim();
+
+      if (isSelected) {
+        if (!eks || isPlaceholderCourier(eks)) {
+          return toast(`Pilih ekspedisi untuk ${t.recipient} terlebih dahulu.`, 'error');
+        }
+        if (ongkirVal <= 0) {
+          return toast(`Nominal ongkir untuk ${t.recipient} harus lebih dari 0.`, 'error');
+        }
+      }
+      resolvedPerTarget[t.key] = {
+        ekspedisi: isPlaceholderCourier(eks) ? '' : eks,
+        ongkir: ongkirVal,
+        weight: weightVal,
+        note: noteVal
+      };
+    }
+
+    const totalOngkir = targets.reduce((sum, t) => sum + num(resolvedPerTarget[t.key]?.ongkir), 0);
+    if (totalOngkir <= 0) {
+      return toast('Total ongkir harus lebih dari 0.', 'error');
+    }
+    const totalWeight = targets.reduce((sum, t) => sum + num(resolvedPerTarget[t.key]?.weight), 0);
+    const uniqueCouriers = [
+      ...new Set(targets.map((t) => resolvedPerTarget[t.key]?.ekspedisi).filter(Boolean))
+    ];
+    const combinedEkspedisi =
+      uniqueCouriers.join(', ') ||
+      (!isPlaceholderCourier(form.ekspedisi) ? form.ekspedisi : '') ||
+      (!isPlaceholderCourier(order.ekspedisi) ? order.ekspedisi : '');
+    const combinedNotes = targets
+      .map((t) => {
+        const n = resolvedPerTarget[t.key]?.note;
+        return n ? `${t.recipient}: ${n}` : '';
+      })
+      .filter(Boolean)
+      .join(' | ');
+
+    const splitShippings = {};
+    targets.forEach((t) => {
+      if (!t.isSplit) return;
+      const r = resolvedPerTarget[t.key];
+      splitShippings[t.key] = {
+        courier_name: r.ekspedisi,
+        ongkir: r.ongkir,
+        weight_kg: r.weight,
+        shipping_note: r.note
+      };
+    });
+
+    const updatedMeta = order._projectMeta
+      ? {
+          ...order._projectMeta,
+          items: (order._projectMeta.items || []).map((it) => ({
+            ...it,
+            splits: (it.splits || []).map((sp) => {
+              const k = String(sp.address?.id ?? sp.address?.recipient ?? sp.id);
+              const res = resolvedPerTarget[k];
+              if (!res) return sp;
+              return {
+                ...sp,
+                ...(res.ekspedisi
+                  ? {
+                      courier: {
+                        id: res.ekspedisi.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
+                        name: res.ekspedisi
+                      }
+                    }
+                  : {}),
+                ongkir: res.ongkir,
+                shipping_cost: res.ongkir,
+                weight: res.weight,
+                shipping_note: res.note
+              };
+            })
+          }))
+        }
+      : undefined;
+
     const ok = await patchOrder(order.invoice, {
-      ongkir: num(form.ongkir),
-      ekspedisi: form.ekspedisi,
-      weight: num(form.weight),
-      shippingNote: form.note || '',
+      ongkir: totalOngkir,
+      ekspedisi: combinedEkspedisi,
+      weight: totalWeight,
+      shippingNote: combinedNotes || form.note || '',
+      splitShippings,
+      ...(updatedMeta ? { _projectMeta: updatedMeta } : {}),
       ongkirAt: todayISO(),
       ongkirStatus: PAY.BELUM,
       status: order.pelunasanStatus === PAY.ACC ? 'Menunggu Pembayaran Ongkir' : 'Menunggu Pelunasan'
     });
     if (!ok) return;
     setOngkirModal(null);
-    toast(`Ongkir ${order.invoice} tersimpan. Mitra dapat melakukan pembayaran.`);
+    toast(`Ongkir ${order.invoice} tersimpan (Total ${rp(totalOngkir)}). Mitra dapat melihat rincian per alamat.`);
   };
 
   const saveResi = async (e) => {
     e.preventDefault();
     const { order, form } = resiModal;
-    if (!form.resi.trim()) return toast('Nomor resi wajib diisi.', 'error');
+    const splitGroups = splitAddressGroups(order);
+    let combinedResi = String(form.resi || '').trim();
+    let splitResis = undefined;
+    let updatedMeta = undefined;
+
+    if (splitGroups.length > 0) {
+      const nextSplitResis = {};
+      splitGroups.forEach((g) => {
+        const val = form.splitResis && form.splitResis[g.key] !== undefined
+          ? String(form.splitResis[g.key] || '').trim()
+          : (g.resi || combinedResi || '').trim();
+        if (val) nextSplitResis[g.key] = val;
+      });
+      const uniqueResis = [...new Set(Object.values(nextSplitResis).filter(Boolean))];
+      if (uniqueResis.length === 0 && !combinedResi) {
+        return toast('Minimal satu nomor resi wajib diisi.', 'error');
+      }
+      if (uniqueResis.length === 0 && combinedResi) {
+        splitGroups.forEach((g) => {
+          nextSplitResis[g.key] = combinedResi;
+        });
+      }
+      splitResis = nextSplitResis;
+      combinedResi = uniqueResis.length > 0 ? uniqueResis.join(', ') : combinedResi;
+      if (order._projectMeta) {
+        updatedMeta = {
+          ...order._projectMeta,
+          items: (order._projectMeta.items || []).map((it) => ({
+            ...it,
+            splits: (it.splits || []).map((sp) => {
+              const k = String(sp.address?.id ?? sp.address?.recipient ?? sp.id);
+              return nextSplitResis[k] !== undefined ? { ...sp, resi: nextSplitResis[k] } : sp;
+            })
+          }))
+        };
+      }
+    } else if (!combinedResi) {
+      return toast('Nomor resi wajib diisi.', 'error');
+    }
+
     const patch = {
-      resi: form.resi.trim(),
+      resi: combinedResi,
+      ...(splitResis ? { splitResis } : {}),
+      ...(updatedMeta ? { _projectMeta: updatedMeta } : {}),
       shippedAt: todayISO(),
       shipStatus: SHIP.DIKIRIM,
       status: 'Dikirim'
@@ -1460,11 +1729,11 @@ export default function FinanceDashboard({
     const ok = await patchOrder(order.invoice, patch);
     if (!ok) return;
     setResiModal(null);
-    toast(`Resi ${form.resi} tersimpan. ${order.invoice} ditandai dikirim.`);
+    toast(`Resi ${combinedResi} tersimpan. ${order.invoice} ditandai dikirim.`);
 
     if (form.notify) {
       window.open(
-        waLink(order.phone, buildWA('shipped', { ...order, ...patch }, { ...settings, banks: bankAccounts })),
+        waLink(order.phone, buildWA('shipped', { ...order, ...patch }, { ...settings, senderName: me?.name || settings?.senderName, banks: bankAccounts })),
         '_blank'
       );
     }
@@ -1521,7 +1790,7 @@ export default function FinanceDashboard({
         } catch (err) {
           return serverFail(err, 'Mengunggah bukti transfer');
         }
-        if (!serverProofPath) return toast('Bukti transfer tidak tersimpan di server.', 'error');
+        if (!serverProofPath) return toast('Bukti transfer gagal diunggah.', 'error');
       }
 
       const proofUrlToUse = serverProofPath ? mediaUrl(serverProofPath) : '';
@@ -1626,6 +1895,9 @@ export default function FinanceDashboard({
           );
         }
         toast(`Bukti ${f.kind} ${o.invoice} dicatat. Menunggu verifikasi.`);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
       }
       resetProofForm();
     } finally {
@@ -1783,7 +2055,7 @@ export default function FinanceDashboard({
   const deleteBank = (b) => {
     setConfirmModal({
       title: 'Hapus Rekening Bank',
-      message: `Hapus rekening "${b.bank} - ${b.accountNo}" (a/n ${b.holder})? Tindakan ini akan menghapus rekening dari database sistem.`,
+      message: `Hapus rekening "${b.bank} - ${b.accountNo}" (a/n ${b.holder})? Tindakan ini tidak dapat dibatalkan.`,
       confirmLabel: 'Hapus Rekening',
       danger: true,
       onConfirm: async () => {
@@ -1946,6 +2218,9 @@ export default function FinanceDashboard({
         }
         commitCouriers((prev) => prev.filter((x) => x.id !== c.id));
         setConfirmModal(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+        }
         toast(`Ekspedisi ${c.name} berhasil dihapus.`, 'warning');
       }
     });
@@ -1962,8 +2237,9 @@ export default function FinanceDashboard({
       const current = mitra.find((m) => m.id === mitraModal.id);
       const targetId = dbId(current) || dbId(mitraModal.form) || dbId(mitraModal);
       if (!targetId) return notOnServer(`Mitra ${current?.name || f.name}`);
+      let updatedRes;
       try {
-        await api.management.updateUser(targetId, {
+        updatedRes = await api.management.updateUser(targetId, {
           nama: f.name.trim(),
           phone: f.phone,
           city: f.city,
@@ -1976,7 +2252,13 @@ export default function FinanceDashboard({
       } catch (err) {
         return serverFail(err, `Memperbarui mitra ${f.name}`);
       }
-      commitMitra((prev) => prev.map((m) => (m.id === mitraModal.id ? { ...m, ...f, level: normalizeLevel(f.level) } : m)));
+      const syncedActive =
+        updatedRes?.data?.is_active !== undefined ? Boolean(updatedRes.data.is_active) : f.active !== false;
+      commitMitra((prev) =>
+        prev.map((m) =>
+          m.id === mitraModal.id ? { ...m, ...f, active: syncedActive, level: normalizeLevel(f.level) } : m
+        )
+      );
       toast(`Mitra ${f.name} diperbarui.`);
       setMitraModal(null);
       return;
@@ -2021,28 +2303,34 @@ export default function FinanceDashboard({
       password: tempPassword,
       note: 'Kirimkan kredensial ini ke mitra. Password hanya ditampilkan sekali.'
     });
-    toast(`Akun mitra ${f.name} berhasil disimpan ke database.`);
+    toast(`Akun mitra ${f.name} berhasil disimpan.`);
   };
 
   const toggleMitra = async (m) => {
     if (num(m.outstanding) > 0 && m.active) {
-      return toast('Mitra masih memiliki piutang. Selesaikan tagihan sebelum menonaktifkan.', 'error');
+      return toast('Akun tidak dapat dinonaktifkan karena masih memiliki tagihan aktif.', 'error');
     }
     const targetId = dbId(m);
     if (!targetId) return notOnServer(`Mitra ${m.name}`);
+    let updatedRes;
     try {
-      await api.management.updateUser(targetId, { is_active: !m.active });
+      updatedRes = await api.management.updateUser(targetId, { is_active: !m.active });
     } catch (err) {
       return serverFail(err, `Mengubah status mitra ${m.name}`);
     }
-    commitMitra((prev) => prev.map((x) => (x.id === m.id ? { ...x, active: !x.active } : x)));
-    toast(`${m.name} ${m.active ? 'dinonaktifkan' : 'di-ACC dan diaktifkan'}.`);
+    const syncedActive =
+      updatedRes?.data?.is_active !== undefined ? Boolean(updatedRes.data.is_active) : !m.active;
+    commitMitra((prev) => prev.map((x) => (x.id === m.id ? { ...x, active: syncedActive } : x)));
+    toast(`${m.name} ${syncedActive ? 'di-ACC dan diaktifkan' : 'dinonaktifkan'}.`);
   };
 
   const deleteMitra = (m) => {
+    if (me.role !== 'owner') {
+      return toast('Hanya Owner yang dapat menghapus akun.', 'error');
+    }
     setConfirmModal({
       title: 'Hapus Akun Mitra',
-      message: `Hapus mitra "${m.name}"? Data akan dihapus dari sistem dan database.`,
+      message: `Hapus mitra "${m.name}"? Akses login dan data akun akan dihapus.`,
       confirmLabel: 'Hapus Mitra',
       danger: true,
       onConfirm: async () => {
@@ -2130,7 +2418,7 @@ export default function FinanceDashboard({
       password: tempPassword,
       note: `Peran: ${roleLabel(f.role)}. Password hanya ditampilkan sekali.`
     });
-    toast(`Akun tim ${f.name} berhasil disimpan ke database.`);
+    toast(`Akun tim ${f.name} berhasil disimpan.`);
   };
 
   const toggleTeam = async (u) => {
@@ -2154,7 +2442,7 @@ export default function FinanceDashboard({
     if (u.id === me.id || u.email === me.email) return toast('Tidak dapat menghapus akun sendiri yang sedang aktif.', 'error');
     setConfirmModal({
       title: 'Hapus Akun Tim Admin',
-      message: `Hapus akun "${u.name}" (${roleLabel(u.role)})? Akses pengguna akan dicabut dari sistem dan database.`,
+      message: `Hapus akun "${u.name}" (${roleLabel(u.role)})? Akses pengguna akan dicabut.`,
       confirmLabel: 'Hapus Akun',
       danger: true,
       onConfirm: async () => {
@@ -2185,7 +2473,7 @@ export default function FinanceDashboard({
       return serverFail(err, 'Menyimpan pengaturan finance');
     }
     commitSettings((prev) => ({ ...prev, ...(saved?.data || {}), ...settingsForm }));
-    toast('Pengaturan finance disimpan di database.');
+    toast('Pengaturan finance berhasil disimpan.');
   };
 
   const exportLedger = () => {
@@ -2224,6 +2512,7 @@ export default function FinanceDashboard({
         onLogout={onLogout}
         onNavigateStore={onNavigateStore}
         notifications={notifications}
+        onMarkAllNotifRead={onMarkAllNotificationsRead}
       >
         {/* ============================= DASHBOARD ============================= */}
         {activeMenu === 'dashboard' && (
@@ -2341,6 +2630,7 @@ export default function FinanceDashboard({
             orderPag={orderPag}
             setDetailInvoice={setDetailInvoice}
             goTo={goTo}
+            setProduction={setProduction}
             setOngkirModal={setOngkirModal}
             setResiModal={setResiModal}
             markReceived={markReceived}
@@ -2520,6 +2810,16 @@ export default function FinanceDashboard({
                       Verifikasi DP
                     </Button>
                   )}
+                  {o.hasDp2 && o.dp2Status === PAY.MENUNGGU && (
+                    <Button
+                      onClick={() => {
+                        setDetailInvoice(null);
+                        goTo('verif_dp2');
+                      }}
+                    >
+                      Verifikasi DP 2 / Cicilan
+                    </Button>
+                  )}
                   {o.pelunasanStatus === PAY.MENUNGGU && (
                     <Button
                       onClick={() => {
@@ -2544,20 +2844,39 @@ export default function FinanceDashboard({
                     <Button
                       onClick={() => {
                         setDetailInvoice(null);
-                        setOngkirModal({
-                          order: o,
-                          form: {
-                            ekspedisi: o.ekspedisi || '',
-                            ongkir: o.ongkir || '',
-                            weight: o.weight || '',
-                            note: o.shippingNote || ''
-                          }
-                        });
+                        setOngkirModal(buildOngkirModalState(o));
                       }}
                     >
                       Input Ongkir
                     </Button>
                   )}
+                  {!o.deletedAt &&
+                    o.marketingStatus === MKT.ACC &&
+                    effectiveProd(o) !== PROD.READY &&
+                    !['kirim', 'dikirim', 'selesai', 'ditolak'].includes(stage) && (
+                      <>
+                        {effectiveProd(o) === PROD.QUEUE && (
+                          <Button
+                            variant="outline"
+                            onClick={() => {
+                              setProduction(o, PROD.RUN);
+                              setDetailInvoice(null);
+                            }}
+                          >
+                            Mulai Produksi
+                          </Button>
+                        )}
+                        <Button
+                          variant="soft"
+                          onClick={() => {
+                            setProduction(o, PROD.READY);
+                            setDetailInvoice(null);
+                          }}
+                        >
+                          Set Ready
+                        </Button>
+                      </>
+                    )}
                   {stage === 'kirim' && (
                     <Button
                       onClick={() => {
@@ -2751,29 +3070,29 @@ export default function FinanceDashboard({
                 </div>
 
                 <div className="rounded-xl border border-gray-200 bg-gray-50/80 p-3 space-y-1 text-[11px]">
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Bruto ({rows.length} baris)</span>
-                    <span className="font-semibold text-gray-800">{rp(totalGross)}</span>
+                    <span className="font-semibold text-gray-800 whitespace-nowrap tabular-nums">{rp(totalGross)}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Total diskon</span>
-                    <span className="font-semibold text-rose-600">-{rp(totalDisc)}</span>
+                    <span className="font-semibold text-rose-600 whitespace-nowrap tabular-nums">-{rp(totalDisc)}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Harga tambahan (di luar diskon)</span>
-                    <span className="font-semibold text-amber-700">+{rp(totalAddon)}</span>
+                    <span className="font-semibold text-amber-700 whitespace-nowrap tabular-nums">+{rp(totalAddon)}</span>
                   </div>
-                  <div className="flex justify-between border-t border-gray-200 pt-1">
+                  <div className="flex justify-between gap-2 border-t border-gray-200 pt-1">
                     <span className="font-semibold text-gray-700">Total Pesanan</span>
-                    <span className="font-bold text-gray-900">{rp(totalSubtotal)}</span>
+                    <span className="font-bold text-gray-900 whitespace-nowrap tabular-nums">{rp(totalSubtotal)}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">DP {dpPct}%</span>
-                    <span className="font-semibold text-gray-800">{rp(dpNominal)}</span>
+                    <span className="font-semibold text-gray-800 whitespace-nowrap tabular-nums">{rp(dpNominal)}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-gray-500">Sisa Pelunasan ({100 - dpPct}%)</span>
-                    <span className="font-semibold text-gray-800">{rp(pelunasanNominal)}</span>
+                    <span className="font-semibold text-gray-800 whitespace-nowrap tabular-nums">{rp(pelunasanNominal)}</span>
                   </div>
                 </div>
 
@@ -2792,7 +3111,69 @@ export default function FinanceDashboard({
           );
         })()}
 
-      {ongkirModal && (
+      {ongkirModal && (() => {
+        const targets = orderShippingTargets(ongkirModal.order);
+        const hasSplitTargets = targets.some((t) => t.isSplit);
+        const form = ongkirModal.form || {};
+        const selectedSet = new Set(
+          Array.isArray(form.selectedKeys) && form.selectedKeys.length > 0
+            ? form.selectedKeys
+            : targets.map((t) => t.key)
+        );
+        const updateTargetField = (targetKey, patchField) => {
+          setOngkirModal((prev) => {
+            const curForm = prev.form || {};
+            const curByTarget = curForm.byTarget || {};
+            const curEntry = curByTarget[targetKey] || {};
+            return {
+              ...prev,
+              form: {
+                ...curForm,
+                byTarget: {
+                  ...curByTarget,
+                  [targetKey]: { ...curEntry, ...patchField }
+                }
+              }
+            };
+          });
+        };
+        const toggleTargetKey = (targetKey) => {
+          setOngkirModal((prev) => {
+            const curForm = prev.form || {};
+            const curKeys = Array.isArray(curForm.selectedKeys)
+              ? curForm.selectedKeys
+              : targets.map((t) => t.key);
+            const nextKeys = curKeys.includes(targetKey)
+              ? curKeys.filter((k) => k !== targetKey)
+              : [...curKeys, targetKey];
+            return { ...prev, form: { ...curForm, selectedKeys: nextKeys } };
+          });
+        };
+
+        const previewTotalOngkir = hasSplitTargets
+          ? targets.reduce((sum, t) => {
+              const entry = form.byTarget?.[t.key] || {};
+              return sum + (selectedSet.has(t.key) ? num(entry.ongkir) : num(t.ongkir));
+            }, 0)
+          : num(form.ongkir);
+
+        const previewTotalWeight = hasSplitTargets
+          ? targets.reduce((sum, t) => {
+              const entry = form.byTarget?.[t.key] || {};
+              return sum + (selectedSet.has(t.key) ? num(entry.weight) : num(t.weight));
+            }, 0)
+          : num(form.weight);
+
+        const singleOptions = syncCourierOptions(couriers, [
+          ongkirModal.order.ekspedisi,
+          form.ekspedisi,
+          targets[0]?.courierName
+        ]);
+        const singleSelectValue = isPlaceholderCourier(form.ekspedisi)
+          ? (targets[0]?.courierName || '')
+          : (form.ekspedisi || '');
+
+        return (
         <Modal
           title={`Input Ongkir  ·  ${ongkirModal.order.invoice}`}
           subtitle={`${ongkirModal.order.mitraName}  ·  ${ongkirModal.order.produk}`}
@@ -2803,74 +3184,232 @@ export default function FinanceDashboard({
                 Batal
               </Button>
               <Button type="submit" form="ongkir-form" icon="check">
-                Simpan Ongkir
+                {hasSplitTargets ? `Simpan Ongkir (${rp(previewTotalOngkir)})` : 'Simpan Ongkir'}
               </Button>
             </>
           }
         >
           <form id="ongkir-form" onSubmit={saveOngkir} className="space-y-3">
-            <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-1">
-              <p className="text-[10px] font-bold uppercase text-gray-400">Alamat Pengiriman</p>
-              <p className="text-[11px] text-gray-700 leading-relaxed">{addressText(ongkirModal.order)}</p>
-              <p className="text-[10px] text-gray-400">
-                {ongkirModal.order.qty} pcs  ·  {ongkirModal.order.variant}  ·  {ongkirModal.order.phone}
-              </p>
-            </div>
-            <Field label="Ekspedisi" required>
-              <Select
-                value={ongkirModal.form.ekspedisi}
-                onChange={(e) =>
-                  setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, ekspedisi: e.target.value } }))
-                }
-              >
-                <option value="">Pilih ekspedisi...</option>
-                {couriers
-                  .filter((c) => c.active)
-                  .map((c) => (
-                    <option key={c.id} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))}
-              </Select>
-            </Field>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <Field label="Ongkir (Rp)" required>
-                <Input
-                  type="number"
-                  min="0"
-                  value={ongkirModal.form.ongkir}
-                  onChange={(e) =>
-                    setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, ongkir: e.target.value } }))
-                  }
-                />
-              </Field>
-              <Field label="Berat (kg)">
-                <Input
-                  type="number"
-                  min="0"
-                  value={ongkirModal.form.weight}
-                  onChange={(e) =>
-                    setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, weight: e.target.value } }))
-                  }
-                />
-              </Field>
-            </div>
-            <Field label="Catatan Pengiriman">
-              <Textarea
-                rows={2}
-                placeholder="Contoh: koli besar, ambil di gudang"
-                value={ongkirModal.form.note}
-                onChange={(e) =>
-                  setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, note: e.target.value } }))
-                }
-              />
-            </Field>
+            {hasSplitTargets ? (
+              <>
+                <div className="bg-sky-50/70 border border-sky-200 rounded-lg p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-bold uppercase text-sky-900">
+                      Pilih Alamat yang Diinput Ongkirnya ({selectedSet.size}/{targets.length})
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOngkirModal((prev) => ({
+                          ...prev,
+                          form: { ...prev.form, selectedKeys: targets.map((t) => t.key) }
+                        }))
+                      }
+                      className="text-[10px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                    >
+                      Pilih Semua
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {targets.map((t, idx) => {
+                      const checked = selectedSet.has(t.key);
+                      const entry = form.byTarget?.[t.key] || {};
+                      const curCost = checked ? num(entry.ongkir) : num(t.ongkir);
+                      return (
+                        <button
+                          key={t.key || idx}
+                          type="button"
+                          onClick={() => toggleTargetKey(t.key)}
+                          className={`text-left px-2.5 py-1.5 rounded-lg border text-[10px] transition cursor-pointer flex items-center gap-1.5 ${
+                            checked
+                              ? 'bg-white border-sky-500 text-sky-900 shadow-2xs font-semibold'
+                              : 'bg-white/60 border-gray-200 text-gray-500'
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded border flex items-center justify-center text-[9px] font-bold ${
+                              checked ? 'bg-sky-600 border-sky-600 text-white' : 'border-gray-300 bg-white'
+                            }`}
+                          >
+                            {checked ? '✓' : ''}
+                          </span>
+                          <span>
+                            #{idx + 1} {t.recipient} ({t.qtyTotal} pcs)
+                            {curCost > 0 ? ` · ${rp(curCost)}` : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  {targets.map((t, idx) => {
+                    if (!selectedSet.has(t.key)) return null;
+                    const entry = form.byTarget?.[t.key] || {};
+                    const currentEkspedisi =
+                      entry.ekspedisi !== undefined
+                        ? (isPlaceholderCourier(entry.ekspedisi) ? '' : entry.ekspedisi)
+                        : (t.courierName || (!isPlaceholderCourier(ongkirModal.order.ekspedisi) ? ongkirModal.order.ekspedisi : ''));
+                    const targetCourierOptions = syncCourierOptions(couriers, [
+                      t.courierName,
+                      currentEkspedisi,
+                      ongkirModal.order.ekspedisi
+                    ]);
+                    return (
+                      <div key={t.key || idx} className="bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-gray-900">
+                              {t.labelTitle} · {t.recipient}
+                            </p>
+                            <p className="text-[10px] text-gray-500 leading-snug">{t.addressText}</p>
+                            {(t.senderName || t.senderPhone) && (
+                              <p className="text-[10px] text-purple-700 font-medium mt-0.5">
+                                Pengirim: {t.senderName || '—'}{t.senderPhone ? ` (${t.senderPhone})` : ''}
+                              </p>
+                            )}
+                            {Array.isArray(t.rows) && t.rows.length > 0 && (
+                              <p className="text-[10px] text-gray-400 mt-0.5">
+                                {t.rows.map((r) => `${r.item?.title || 'Produk'} (${r.split?.qty || 0} pcs)`).join(', ')}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Badge tone="gray">{t.qtyTotal} pcs</Badge>
+                            {t.courierName && <Badge tone="blue">Mitra: {t.courierName}</Badge>}
+                          </div>
+                        </div>
+
+                        <div className="grid sm:grid-cols-3 gap-2">
+                          <Field label="Ekspedisi" required>
+                            <Select
+                              value={currentEkspedisi}
+                              onChange={(e) => updateTargetField(t.key, { ekspedisi: e.target.value })}
+                            >
+                              <option value="">Pilih ekspedisi...</option>
+                              {targetCourierOptions.map((cName) => (
+                                <option key={cName} value={cName}>
+                                  {cName}
+                                </option>
+                              ))}
+                            </Select>
+                          </Field>
+                          <Field label="Ongkir (Rp)" required>
+                            <Input
+                              type="number"
+                              min="0"
+                              placeholder="0"
+                              value={entry.ongkir ?? (t.ongkir > 0 ? String(t.ongkir) : '')}
+                              onChange={(e) => updateTargetField(t.key, { ongkir: e.target.value })}
+                            />
+                          </Field>
+                          <Field label="Berat (kg)">
+                            <Input
+                              type="number"
+                              min="0"
+                              step="0.1"
+                              placeholder="0"
+                              value={entry.weight ?? (t.weight > 0 ? String(t.weight) : '')}
+                              onChange={(e) => updateTargetField(t.key, { weight: e.target.value })}
+                            />
+                          </Field>
+                        </div>
+                        <Input
+                          placeholder={`Catatan untuk ${t.recipient} (opsional)`}
+                          value={entry.note ?? t.shippingNote ?? ''}
+                          onChange={(e) => updateTargetField(t.key, { note: e.target.value })}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-1">
+                  <div className="flex items-center justify-between text-xs font-bold text-emerald-900">
+                    <span>Total Ongkir Gabungan ({targets.length} alamat)</span>
+                    <span className="whitespace-nowrap tabular-nums">{rp(previewTotalOngkir)}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-emerald-800">
+                    {targets.map((t, idx) => {
+                      const entry = form.byTarget?.[t.key] || {};
+                      const cost = selectedSet.has(t.key) ? num(entry.ongkir) : num(t.ongkir);
+                      return (
+                        <span key={t.key || idx}>
+                          #{idx + 1} {t.recipient}: <strong className="whitespace-nowrap tabular-nums">{cost > 0 ? rp(cost) : 'Rp 0'}</strong>
+                        </span>
+                      );
+                    })}
+                    {previewTotalWeight > 0 && <span>· Total Berat: {previewTotalWeight} kg</span>}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-1">
+                  <p className="text-[10px] font-bold uppercase text-gray-400">Alamat Pengiriman</p>
+                  <p className="text-[11px] text-gray-700 leading-relaxed">{addressText(ongkirModal.order)}</p>
+                  <p className="text-[10px] text-gray-400">
+                    {ongkirModal.order.qty} pcs  ·  {ongkirModal.order.variant}  ·  {ongkirModal.order.phone}
+                  </p>
+                </div>
+                <Field label="Ekspedisi" required>
+                  <Select
+                    value={singleSelectValue}
+                    onChange={(e) =>
+                      setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, ekspedisi: e.target.value } }))
+                    }
+                  >
+                    <option value="">Pilih ekspedisi...</option>
+                    {singleOptions.map((cName) => (
+                      <option key={cName} value={cName}>
+                        {cName}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <Field label="Ongkir (Rp)" required>
+                    <Input
+                      type="number"
+                      min="0"
+                      value={ongkirModal.form.ongkir}
+                      onChange={(e) =>
+                        setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, ongkir: e.target.value } }))
+                      }
+                    />
+                  </Field>
+                  <Field label="Berat (kg)">
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      value={ongkirModal.form.weight}
+                      onChange={(e) =>
+                        setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, weight: e.target.value } }))
+                      }
+                    />
+                  </Field>
+                </div>
+                <Field label="Catatan Pengiriman">
+                  <Textarea
+                    rows={2}
+                    placeholder="Contoh: koli besar, ambil di gudang"
+                    value={ongkirModal.form.note}
+                    onChange={(e) =>
+                      setOngkirModal((prev) => ({ ...prev, form: { ...prev.form, note: e.target.value } }))
+                    }
+                  />
+                </Field>
+              </>
+            )}
             <p className="text-[10px] text-gray-400">
-              Setelah disimpan, mitra akan melihat tagihan ongkir pada dashboard mitra.
+              Setelah disimpan, mitra melihat total ongkir beserta rincian per alamat pada dashboard mitra.
             </p>
           </form>
         </Modal>
-      )}
+        );
+      })()}
 
       {resiModal && (
         <Modal
@@ -2889,24 +3428,112 @@ export default function FinanceDashboard({
           }
         >
           <form id="resi-form" onSubmit={saveResi} className="space-y-3">
-            <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-1">
-              <p className="text-[10px] font-bold uppercase text-gray-400">Tujuan</p>
-              <p className="text-[11px] text-gray-700 leading-relaxed">{addressText(resiModal.order)}</p>
-              <div className="flex flex-wrap gap-2 pt-1">
-                <Badge tone="emerald">Pelunasan ✓</Badge>
-                <Badge tone="emerald">Ongkir ✓</Badge>
-                <Badge tone="gray">{resiModal.order.ekspedisi || ' — '}</Badge>
-              </div>
-            </div>
-            <Field label="Nomor Resi" required>
-              <Input
-                placeholder="Contoh: JTR-8891234"
-                value={resiModal.form.resi}
-                onChange={(e) =>
-                  setResiModal((prev) => ({ ...prev, form: { ...prev.form, resi: e.target.value } }))
-                }
-              />
-            </Field>
+            {(() => {
+              const splitGroups = splitAddressGroups(resiModal.order);
+              if (splitGroups.length > 0) {
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[10px] font-bold uppercase text-gray-500">
+                        Input Resi Per Alamat Split ({splitGroups.length} alamat)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const firstVal =
+                            splitGroups.map((g) => resiModal.form.splitResis?.[g.key] ?? g.resi).find((v) => String(v || '').trim()) ||
+                            resiModal.form.resi ||
+                            '';
+                          if (!String(firstVal).trim()) return;
+                          const synced = {};
+                          splitGroups.forEach((g) => {
+                            synced[g.key] = String(firstVal).trim();
+                          });
+                          setResiModal((prev) => ({
+                            ...prev,
+                            form: { ...prev.form, resi: String(firstVal).trim(), splitResis: synced }
+                          }));
+                        }}
+                        className="text-[10px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                      >
+                        Samakan resi ke semua alamat
+                      </button>
+                    </div>
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {splitGroups.map((g, idx) => {
+                        const qtyTotal = (g.rows || []).reduce((s, r) => s + (Number(r.split?.qty) || 0), 0);
+                        const val =
+                          resiModal.form.splitResis && resiModal.form.splitResis[g.key] !== undefined
+                            ? resiModal.form.splitResis[g.key]
+                            : (g.resi || resiModal.order.resi || '');
+                        return (
+                          <div key={g.key || idx} className="bg-gray-50 border border-gray-200 rounded-lg p-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-bold text-gray-900 truncate">
+                                  #{idx + 1} · {g.address?.recipient || g.address?.name || 'Penerima'}
+                                </p>
+                                <p className="text-[10px] text-gray-500 truncate">
+                                  {g.address?.address || [g.address?.street, g.address?.city].filter(Boolean).join(', ') || '—'}
+                                </p>
+                                {(g.senderName || g.senderPhone) && (
+                                  <p className="text-[10px] text-purple-700 font-medium truncate">
+                                    Pengirim: {g.senderName || '—'}{g.senderPhone ? ` (${g.senderPhone})` : ''}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {qtyTotal > 0 && <Badge tone="gray">{qtyTotal} pcs</Badge>}
+                                <Badge tone="gray">{g.courier?.name || resiModal.order.ekspedisi || '—'}</Badge>
+                              </div>
+                            </div>
+                            <Input
+                              placeholder={`Nomor resi alamat #${idx + 1} (contoh: JTR-8891234)`}
+                              value={val}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                setResiModal((prev) => ({
+                                  ...prev,
+                                  form: {
+                                    ...prev.form,
+                                    splitResis: {
+                                      ...(prev.form.splitResis || {}),
+                                      [g.key]: nextVal
+                                    }
+                                  }
+                                }));
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <>
+                  <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-1">
+                    <p className="text-[10px] font-bold uppercase text-gray-400">Tujuan</p>
+                    <p className="text-[11px] text-gray-700 leading-relaxed">{addressText(resiModal.order)}</p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Badge tone="emerald">Pelunasan ✓</Badge>
+                      <Badge tone="emerald">Ongkir ✓</Badge>
+                      <Badge tone="gray">{resiModal.order.ekspedisi || ' — '}</Badge>
+                    </div>
+                  </div>
+                  <Field label="Nomor Resi" required>
+                    <Input
+                      placeholder="Contoh: JTR-8891234"
+                      value={resiModal.form.resi}
+                      onChange={(e) =>
+                        setResiModal((prev) => ({ ...prev, form: { ...prev.form, resi: e.target.value } }))
+                      }
+                    />
+                  </Field>
+                </>
+              );
+            })()}
             <Switch
               checked={!!resiModal.form.notify}
               label="Kirim notifikasi WhatsApp ke mitra"
@@ -2943,7 +3570,7 @@ export default function FinanceDashboard({
             <div className="grid sm:grid-cols-2 gap-2">
               <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
                 <p className="text-[10px] font-bold uppercase text-gray-400">Nominal</p>
-                <p className="text-base font-bold text-gray-900 mt-1">{rp(prDetail.amount)}</p>
+                <p className="text-base font-bold text-gray-900 mt-1 whitespace-nowrap tabular-nums">{rp(prDetail.amount)}</p>
               </div>
               <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
                 <p className="text-[10px] font-bold uppercase text-gray-400">Status</p>
@@ -3050,17 +3677,17 @@ export default function FinanceDashboard({
             </div>
             <div className="bg-white rounded-lg border border-gray-200 p-3">
               <p className="text-[10px] font-semibold uppercase text-gray-400">Omzet</p>
-              <p className="text-lg font-bold text-gray-900 mt-1">{rp(mitraDetail.omzet)}</p>
+              <p className="text-lg font-bold text-gray-900 mt-1 whitespace-nowrap tabular-nums">{rp(mitraDetail.omzet)}</p>
             </div>
             <div className="bg-white rounded-lg border border-gray-200 p-3">
               <p className="text-[10px] font-semibold uppercase text-gray-400">Piutang</p>
-              <p className={`text-lg font-bold mt-1 ${mitraDetail.outstanding > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+              <p className={`text-lg font-bold mt-1 whitespace-nowrap tabular-nums ${mitraDetail.outstanding > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
                 {rp(mitraDetail.outstanding)}
               </p>
             </div>
             <div className="bg-white rounded-lg border border-gray-200 p-3">
               <p className="text-[10px] font-semibold uppercase text-gray-400">Deposit</p>
-              <p className="text-lg font-bold text-gray-900 mt-1">{rp(mitraDetail.deposit)}</p>
+              <p className="text-lg font-bold text-gray-900 mt-1 whitespace-nowrap tabular-nums">{rp(mitraDetail.deposit)}</p>
             </div>
           </div>
 

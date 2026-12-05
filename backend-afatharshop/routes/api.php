@@ -41,11 +41,14 @@ Route::prefix('auth')->group(function () {
     Route::post('reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:30,1');
 
     Route::middleware('auth:api')->group(function () {
-        Route::get('me', [AuthController::class, 'me']);
-        Route::put('profile', [AuthController::class, 'updateProfile']);
-        Route::put('password', [AuthController::class, 'changePassword']);
         Route::post('logout', [AuthController::class, 'logout']);
-        Route::post('refresh', [AuthController::class, 'refresh'])->middleware('throttle:30,1');
+
+        Route::middleware('active')->group(function () {
+            Route::get('me', [AuthController::class, 'me']);
+            Route::put('profile', [AuthController::class, 'updateProfile']);
+            Route::put('password', [AuthController::class, 'changePassword']);
+            Route::post('refresh', [AuthController::class, 'refresh'])->middleware('throttle:30,1');
+        });
     });
 });
 
@@ -80,7 +83,7 @@ Route::get('batches', [ProductController::class, 'batches']);
 | Transaksi & data mitra (wajib login)
 |--------------------------------------------------------------------------
 */
-Route::middleware('auth:api')->group(function () {
+Route::middleware(['auth:api', 'active'])->group(function () {
     // Unggah bukti transfer & foto profil dengan batas kecepatan (throttle)
     Route::post('uploads', [ManagementController::class, 'uploadFile'])->middleware('throttle:20,1');
 
@@ -135,7 +138,7 @@ Route::middleware('auth:api')->group(function () {
 | Data manajemen (dibagi ketat per role & tingkat risiko)
 |--------------------------------------------------------------------------
 */
-Route::prefix('management')->middleware('auth:api')->group(function () {
+Route::prefix('management')->middleware(['auth:api', 'active'])->group(function () {
 
     // 1. Owner, finance, marketing (Akses operasional bersama)
     Route::middleware('role:owner,finance,marketing')->group(function () {
@@ -149,6 +152,8 @@ Route::prefix('management')->middleware('auth:api')->group(function () {
         Route::patch('orders/{id}/invoice', [ManagementController::class, 'updateOrderInvoice']);
         Route::post('orders/{id}/trash', [ManagementController::class, 'trashOrder']);
         Route::post('orders/{id}/restore', [ManagementController::class, 'restoreOrder']);
+        Route::delete('orders/trashed', [ManagementController::class, 'emptyTrashedOrders']);
+        Route::delete('orders/{id}', [ManagementController::class, 'destroyOrder']);
         Route::put('orders/{id}', [ManagementController::class, 'updateOrder']);
 
         Route::get('batches', [ManagementController::class, 'batches']);
@@ -226,8 +231,7 @@ Route::prefix('management')->middleware('auth:api')->group(function () {
 
     // 3. Hak hapus data kritis & pengelolaan akun pengguna: owner saja
     Route::middleware('role:owner')->group(function () {
-        // Hapus permanen data master & pesanan
-        Route::delete('orders/{id}', [ManagementController::class, 'destroyOrder']);
+        // Hapus permanen data master
         Route::delete('batches/{id}', [ManagementController::class, 'destroyBatch']);
         Route::delete('products/{id}', [ManagementController::class, 'destroyProduct']);
         Route::delete('brands/{id}', [ManagementController::class, 'destroyBrand']);

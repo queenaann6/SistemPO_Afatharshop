@@ -133,11 +133,11 @@ export default function OwnerTeamTab({
             <thead className="bg-gray-50 border-b border-gray-100">
               <tr>
                 <th className={TH}>Nama</th>
-                <th className={TH}>Peran</th>
+                <th className={`${TH} text-center`}>Peran</th>
                 <th className={TH}>Kontak</th>
                 <th className={TH}>Dibuat</th>
-                <th className={TH}>Status</th>
-                <th className={`${TH} text-right`}>Aksi</th>
+                <th className={`${TH} text-center`}>Status</th>
+                <th className={`${TH} text-center`}>Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -158,7 +158,7 @@ export default function OwnerTeamTab({
                       </div>
                     </div>
                   </td>
-                  <td className={TD}>
+                  <td className={`${TD} text-center`}>
                     <Badge tone={roleTone[u.role] || 'gray'}>{roleLabel(u.role)}</Badge>
                   </td>
                   <td className={TD}>
@@ -166,13 +166,13 @@ export default function OwnerTeamTab({
                     <p className="text-[10px] text-gray-400">oleh {u.createdBy}</p>
                   </td>
                   <td className={TD}>{fmtDate(u.createdAt)}</td>
-                  <td className={TD}>
+                  <td className={`${TD} text-center`}>
                     <Badge tone={u.active ? 'emerald' : 'gray'} dot>
                       {u.active ? 'Aktif' : 'Nonaktif'}
                     </Badge>
                   </td>
-                  <td className={`${TD} text-right`}>
-                    <div className="flex items-center justify-end gap-2">
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-2">
                       <Button
                         size="xs"
                         variant="outline"
@@ -229,12 +229,12 @@ export default function OwnerTeamTab({
               <thead className="bg-gray-50 border-b border-gray-100">
                 <tr>
                   <th className={TH}>Mitra</th>
-                  <th className={TH}>Level</th>
+                  <th className={`${TH} text-center`}>Level</th>
                   <th className={TH}>No. HP / WA</th>
                   <th className={TH}>Kota / Domisili</th>
                   <th className={`${TH} text-right`}>Saldo Deposit</th>
-                  <th className={TH}>Status</th>
-                  <th className={`${TH} text-right`}>Aksi</th>
+                  <th className={`${TH} text-center`}>Status</th>
+                  <th className={`${TH} text-center`}>Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -244,21 +244,21 @@ export default function OwnerTeamTab({
                       <p className="font-semibold text-gray-900">{m.name}</p>
                       <p className="text-[10px] text-gray-400">{m.email || '—'}</p>
                     </td>
-                    <td className={TD}>
+                    <td className={`${TD} text-center`}>
                       <Badge tone={levelTone(m.level)}>{normalizeLevel(m.level)}</Badge>
                     </td>
                     <td className={TD}>{m.phone || '—'}</td>
                     <td className={TD}>{m.city || '—'}</td>
-                    <td className={`${TD} text-right font-bold text-emerald-700`}>
+                    <td className={`${TD} text-right font-bold text-emerald-700 whitespace-nowrap tabular-nums`}>
                       {rp(m.deposit ?? m.depositBalance ?? m.balance ?? 0)}
                     </td>
-                    <td className={TD}>
+                    <td className={`${TD} text-center`}>
                       <Badge tone={m.active ? 'emerald' : 'amber'}>
                         {m.active ? 'Aktif' : 'Menunggu ACC'}
                       </Badge>
                     </td>
-                    <td className={`${TD} text-right`}>
-                      <div className="flex items-center justify-end gap-1.5">
+                    <td className={`${TD} text-center`}>
+                      <div className="flex items-center justify-center gap-1.5">
                         <Button
                           size="xs"
                           variant={m.active ? 'outline' : 'primary'}

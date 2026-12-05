@@ -41,7 +41,7 @@ export default function PurchasingSuppliersTab({
               <th className={TH}>Telepon</th>
               <th className={TH}>Brand Dipasok</th>
               <th className={TH}>Catatan</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -70,8 +70,8 @@ export default function PurchasingSuppliersTab({
                     </div>
                   </td>
                   <td className={`${TD} max-w-[180px] text-[10px] text-gray-500`}>{s.note || '—'}</td>
-                  <td className={`${TD} text-right`}>
-                    <div className="flex items-center justify-end gap-1.5">
+                  <td className={`${TD} text-center`}>
+                    <div className="flex items-center justify-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setSupplierModal({ mode: 'edit', id: s.id, form: { ...s } })}

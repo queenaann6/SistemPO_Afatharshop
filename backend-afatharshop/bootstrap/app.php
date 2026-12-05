@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\CheckLevel;
+use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\RoleMiddleware;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -19,8 +20,9 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
-            'role'  => RoleMiddleware::class,
-            'level' => CheckLevel::class,
+            'role'   => RoleMiddleware::class,
+            'level'  => CheckLevel::class,
+            'active' => EnsureUserIsActive::class,
         ]);
 
         // Request unauthenticated pada API tidak boleh redirect ke route 'login', harus return null agar lempar AuthenticationException

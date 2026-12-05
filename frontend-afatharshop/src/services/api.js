@@ -98,7 +98,7 @@ async function performRequest(
     });
   } catch (error) {
     throw new ApiError(
-      'Tidak dapat terhubung ke server backend. Pastikan Laravel berjalan di ' + API_BASE_URL,
+      'Tidak dapat terhubung ke sistem. Periksa koneksi internet Anda lalu coba lagi.',
       0,
       null
     );
@@ -128,8 +128,18 @@ async function performRequest(
       firstValidationError ||
       `Permintaan gagal (${response.status}).`;
 
-    if (response.status === 401 && auth && token && !path.includes('/login') && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('afathar:unauthorized'));
+    if (
+      (response.status === 401 || (response.status === 403 && data?.code === 'ACCOUNT_INACTIVE')) &&
+      auth &&
+      token &&
+      !path.includes('/login') &&
+      typeof window !== 'undefined'
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('afathar:unauthorized', {
+          detail: { status: response.status, code: data?.code || null, message }
+        })
+      );
     }
 
     throw new ApiError(message, response.status, data);
@@ -290,6 +300,11 @@ export const api = {
     restoreOrder: (id) =>
       request(`/management/orders/${id}/restore`, { method: 'POST' }),
     deleteOrder: (id) => request(`/management/orders/${id}`, { method: 'DELETE' }),
+    emptyTrashedOrders: (ids = null) =>
+      request('/management/orders/trashed', {
+        method: 'DELETE',
+        body: Array.isArray(ids) && ids.length > 0 ? { ids } : {}
+      }),
 
     batches: (options) => request('/management/batches', options),
     createBatch: (payload) =>
@@ -333,8 +348,11 @@ export const api = {
       request(`/management/payment-requests/${id}`, { method: 'PATCH', body: payload }),
     deletePaymentRequest: (id) =>
       request(`/management/payment-requests/${id}`, { method: 'DELETE' }),
-    deletePayment: (id) =>
-      request(`/management/payments/${id}`, { method: 'DELETE' }),
+    deletePayment: (id, payload) =>
+      request(`/management/payments/${id}`, {
+        method: 'DELETE',
+        ...(payload ? { body: payload } : {})
+      }),
     deleteDeposit: (id) =>
       request(`/management/deposits/${id}`, { method: 'DELETE' }),
 

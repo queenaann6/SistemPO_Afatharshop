@@ -40,30 +40,44 @@ export default function PurchasingCategoriesTab({
               <th className={TH}>Kategori</th>
               <th className={`${TH} text-center`}>Jumlah Produk</th>
               <th className={`${TH} text-center`}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {categories.map((c) => {
-              const count = products.filter((p) => p.category === c).length;
+            {categories.map((cat) => {
+              const catId = typeof cat === 'object' && cat !== null ? (cat.id ?? cat.backendId ?? null) : null;
+              const catName = typeof cat === 'object' && cat !== null ? String(cat.name || '') : String(cat || '');
+              const count = products.filter((p) => {
+                if (catId != null && p.category_id != null) {
+                  return Number(p.category_id) === Number(catId);
+                }
+                return String(p.category || '').trim().toLowerCase() === catName.trim().toLowerCase();
+              }).length;
               return (
-                <tr key={c} className="hover:bg-gray-50/70">
-                  <td className={`${TD} font-semibold text-gray-900`}>{c}</td>
-                  <td className={`${TD} text-center`}>{count}</td>
+                <tr key={catId ?? catName} className="hover:bg-gray-50/70">
+                  <td className={`${TD} font-semibold text-gray-900`}>{catName}</td>
+                  <td className={`${TD} text-center tabular-nums`}>{count}</td>
                   <td className={`${TD} text-center`}>
                     <Badge tone={count > 0 ? 'teal' : 'gray'}>{count > 0 ? 'Dipakai' : 'Kosong'}</Badge>
                   </td>
-                  <td className={`${TD} text-right`}>
-                    <div className="inline-flex items-center gap-1">
+                  <td className={`${TD} text-center`}>
+                    <div className="inline-flex items-center justify-center gap-1">
                       <Button
                         size="xs"
                         variant="outline"
                         icon="edit"
-                        onClick={() => setCategoryModal({ mode: 'edit', id: c, form: { name: c } })}
+                        onClick={() =>
+                          setCategoryModal({
+                            mode: 'edit',
+                            id: catId ?? catName,
+                            oldName: catName,
+                            form: { name: catName }
+                          })
+                        }
                       >
                         Ubah
                       </Button>
-                      <Button size="xs" variant="dangerOutline" icon="trash" onClick={() => deleteCategory(c)}>
+                      <Button size="xs" variant="dangerOutline" icon="trash" onClick={() => deleteCategory(cat)}>
                         Hapus
                       </Button>
                     </div>

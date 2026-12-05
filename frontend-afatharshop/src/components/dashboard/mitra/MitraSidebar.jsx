@@ -50,7 +50,7 @@ export default function MitraSidebar({
             <h4 className="font-bold text-stone-900 text-sm tracking-wide truncate uppercase">
               {currentUser?.name || 'Mitra'}
             </h4>
-            <p className="text-emerald-500 font-semibold text-xs mt-0.5">
+            <p className="text-emerald-500 font-semibold text-xs mt-0.5 whitespace-nowrap tabular-nums">
               {currentUser?.balance || 'Rp 0'}
             </p>
           </div>

@@ -118,10 +118,10 @@ export default function FinanceVerificationTab({
               <th className={TH}>Mitra</th>
               <th className={TH}>Produk / Keterangan</th>
               <th className={`${TH} text-right`}>Nominal</th>
-              <th className={TH}>Status</th>
-              <th className={TH}>Bukti</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Bukti</th>
               <th className={TH}>Verifikasi</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -132,7 +132,7 @@ export default function FinanceVerificationTab({
                     <button
                       type="button"
                       onClick={() => setDetailInvoice(row.order.invoice)}
-                      className="font-bold text-sky-700 hover:underline cursor-pointer"
+                      className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                     >
                       {row.ref}
                     </button>
@@ -149,15 +149,17 @@ export default function FinanceVerificationTab({
                   <p className="text-gray-800">{row.produk}</p>
                   {row.note && <p className="text-[10px] text-rose-600">{row.note}</p>}
                 </td>
-                <td className={`${TD} text-right font-bold text-gray-900`}>{rp(row.amount)}</td>
-                <td className={TD}>
+                <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(row.amount)}</td>
+                <td className={`${TD} text-center`}>
                   <Badge tone={payTone(row.status)}>{row.status || '—'}</Badge>
                 </td>
-                <td className={TD}>
-                  <ProofThumb
-                    src={row.proof}
-                    onClick={() => setProofView({ src: row.proof, title: `Bukti ${verifMeta.kind} ${row.ref}` })}
-                  />
+                <td className={`${TD} text-center`}>
+                  <div className="flex justify-center">
+                    <ProofThumb
+                      src={row.proof}
+                      onClick={() => setProofView({ src: row.proof, title: `Bukti ${verifMeta.kind} ${row.ref}` })}
+                    />
+                  </div>
                 </td>
                 <td className={TD}>
                   {row.verifiedBy ? (
@@ -166,12 +168,12 @@ export default function FinanceVerificationTab({
                       <p className="text-[10px] text-gray-400">{fmtDate(row.date)}</p>
                     </>
                   ) : (
-                    <span className="text-[11px] text-gray-400"> — </span>
+                    <span className="text-[11px] text-gray-400">—</span>
                   )}
                 </td>
-                <td className={`${TD} text-right`}>
+                <td className={`${TD} text-center`}>
                   {row.status === PAY.MENUNGGU ? (
-                    <div className="flex items-center justify-end gap-1.5">
+                    <div className="flex items-center justify-center gap-1.5">
                       <Button
                         size="xs"
                         variant="dangerOutline"

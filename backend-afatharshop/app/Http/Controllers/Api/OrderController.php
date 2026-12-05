@@ -8,6 +8,7 @@ use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Installment;
 use App\Models\Invoice;
+use App\Models\Notification;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderStatusHistory;
@@ -313,6 +314,14 @@ class OrderController extends Controller
 
         $user = $request->user('api');
 
+        if ($user && isset($user->is_active) && !$user->is_active) {
+            return response()->json([
+                'success' => false,
+                'code'    => 'ACCOUNT_INACTIVE',
+                'message' => 'Akun Anda sedang dinonaktifkan dan tidak dapat melakukan transaksi baru.',
+            ], 403);
+        }
+
         if ($user && !in_array(strtolower(trim($user->level ?? $user->role ?? '')), User::MITRA_LEVELS, true)) {
             return response()->json([
                 'success' => false,
@@ -542,13 +551,13 @@ class OrderController extends Controller
             ], 422);
         }
 
-        if ($request->has('address_id')) {
+        if ($request->filled('address_id')) {
             $addrId = $request->input('address_id');
-            if ($addrId && is_numeric($addrId)) {
+            if (is_numeric($addrId)) {
                 $exists = Address::where('id', (int) $addrId)->where('user_id', $user->id)->exists();
-                $order->address_id = $exists ? (int) $addrId : null;
-            } else {
-                $order->address_id = null;
+                if ($exists) {
+                    $order->address_id = (int) $addrId;
+                }
             }
         }
         if ($request->has('courier_name')) {
@@ -558,7 +567,8 @@ class OrderController extends Controller
             $order->notes = $request->notes;
         }
         if ($request->has('is_split_address')) {
-            $order->is_split_address = (bool) $request->is_split_address;
+            $hasItemSplits = $order->items()->whereNotNull('splits_data')->exists();
+            $order->is_split_address = (bool) $request->is_split_address && $hasItemSplits;
         }
 
         $order->status = 'Menunggu Input Ongkir';
@@ -571,6 +581,8 @@ class OrderController extends Controller
             'changed_by' => $user->id,
             'created_at' => now(),
         ]);
+
+        $this->notifyAdminsOrderEdited($order, $user, 'alamat pengiriman dikonfirmasi & menunggu input ongkir');
 
         return response()->json([
             'success' => true,
@@ -589,10 +601,14 @@ class OrderController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
         }
 
+        $rawOrderId = trim((string) $id);
         $order = Order::active()
             ->with(['items.variant.product', 'invoice.installments', 'invoice.payments'])
-            ->where(function ($q) use ($id) {
-                $q->where('id', $id)->orWhere('order_number', $id);
+            ->where(function ($q) use ($rawOrderId) {
+                if (is_numeric($rawOrderId)) {
+                    $q->where('id', (int) $rawOrderId);
+                }
+                $q->orWhere('order_number', $rawOrderId);
             })
             ->first();
 
@@ -647,6 +663,12 @@ class OrderController extends Controller
 
         // 2. Pembaruan item & split alokasi
         $rawItems = $request->input('items');
+        $oldItems = $order->items->loadMissing('variant.product');
+        $oldCount = $oldItems->count();
+        $oldQty = (int) $oldItems->sum('quantity');
+        $itemActionSummary = null;
+        $notificationTitle = 'Pesanan mitra diperbarui';
+
         if (is_array($rawItems)) {
             if (count($rawItems) === 0) {
                 return response()->json([
@@ -658,6 +680,9 @@ class OrderController extends Controller
             $variantIds = [];
             foreach ($rawItems as $it) {
                 $vId = $it['product_variant_id'] ?? $it['variantId'] ?? $it['variant_id'] ?? null;
+                if (is_string($vId) && preg_match('/^[a-z]+-(\d+)$/i', trim($vId), $vm)) {
+                    $vId = (int) $vm[1];
+                }
                 if ($vId && is_numeric($vId)) {
                     $variantIds[] = (int) $vId;
                 }
@@ -667,49 +692,75 @@ class OrderController extends Controller
                 ->get()
                 ->keyBy('id');
 
-            $fallbackProduct = $order->items->first()?->variant?->product;
+            $fallbackProduct = $oldItems->first()?->variant?->product;
 
             $newItemsData = [];
+            $resolvedLabels = [];
             $computedSubtotal = 0.0;
             $hasAnySplit = false;
 
             foreach ($rawItems as $item) {
                 $vId = $item['product_variant_id'] ?? $item['variantId'] ?? $item['variant_id'] ?? null;
+                if (is_string($vId) && preg_match('/^[a-z]+-(\d+)$/i', trim($vId), $vm)) {
+                    $vId = (int) $vm[1];
+                }
                 $variant = ($vId && is_numeric($vId)) ? $existingVariants->get((int) $vId) : null;
 
-                if (!$variant) {
-                    $pId = $item['product_id'] ?? $item['productId'] ?? $fallbackProduct?->id;
-                    if ($pId) {
-                        $model = $item['variation'] ?? $item['model'] ?? null;
-                        $size = $item['size'] ?? null;
-                        $color = $item['color'] ?? null;
-                        $variant = ProductVariant::where('product_id', $pId)
-                            ->when($model, fn ($q) => $q->where('model', $model))
-                            ->when($size, fn ($q) => $q->where('size', $size))
-                            ->when($color, fn ($q) => $q->where('color', $color))
-                            ->first();
+                $rawPid = $item['product_id'] ?? $item['productId'] ?? null;
+                if (is_string($rawPid) && preg_match('/^[a-z]+-(\d+)$/i', trim($rawPid), $pm)) {
+                    $rawPid = (int) $pm[1];
+                }
+                $pId = (is_numeric($rawPid) && (int) $rawPid > 0) ? (int) $rawPid : $fallbackProduct?->id;
 
-                        if (!$variant) {
-                            $variant = ProductVariant::where('product_id', $pId)->first();
+                if (!$variant && $pId) {
+                    $model = trim((string) ($item['variation'] ?? $item['model'] ?? ''));
+                    $size = trim((string) ($item['size'] ?? ''));
+                    $color = trim((string) ($item['color'] ?? ''));
+                    $variant = ProductVariant::with('product.brand')
+                        ->where('product_id', $pId)
+                        ->when($model !== '', fn ($q) => $q->whereRaw('LOWER(TRIM(model)) = ?', [mb_strtolower($model)]))
+                        ->when($size !== '', fn ($q) => $q->whereRaw('LOWER(TRIM(size)) = ?', [mb_strtolower($size)]))
+                        ->when($color !== '', fn ($q) => $q->whereRaw('LOWER(TRIM(color)) = ?', [mb_strtolower($color)]))
+                        ->first();
+
+                    if (!$variant) {
+                        $variant = ProductVariant::with('product.brand')
+                            ->where('product_id', $pId)
+                            ->orderBy('id')
+                            ->first();
+                    }
+
+                    if (!$variant) {
+                        $targetProd = Product::with('brand')->find($pId);
+                        if ($targetProd) {
+                            $variant = ProductVariant::create([
+                                'product_id' => $targetProd->id,
+                                'model'      => $model !== '' ? $model : 'Standard',
+                                'size'       => $size !== '' ? $size : 'ALL',
+                                'color'      => $color !== '' ? $color : 'Standard',
+                                'sku'        => 'PO-' . $targetProd->id . '-' . uniqid(),
+                                'stock'      => 999,
+                                'price'      => (float) ($item['unit_price'] ?? $item['price'] ?? 0),
+                                'is_active'  => true,
+                            ]);
+                            $variant->setRelation('product', $targetProd);
                         }
                     }
                 }
 
-                if (!$variant) {
-                    $variant = ProductVariant::whereHas('product', fn ($q) => $q->where('is_active', true))->first();
-                }
-
                 $qty = max(1, (int) ($item['quantity'] ?? $item['qty'] ?? 1));
+                $variantPrice = ($variant && (float) $variant->price > 0) ? (float) $variant->price : null;
                 $unitPrice = $isAdmin
-                    ? (float) ($item['unit_price'] ?? $item['price'] ?? $variant?->price ?? 0)
-                    : (float) ($variant?->price ?? 0);
+                    ? (float) ($item['unit_price'] ?? $item['price'] ?? $variantPrice ?? 0)
+                    : (float) ($variantPrice ?? $item['unit_price'] ?? $item['price'] ?? 0);
                 $fee = (float) ($item['fee'] ?? $item['feeNominal'] ?? 0);
                 $discountNominal = (float) ($item['discount_nominal'] ?? $item['discountNominal'] ?? 0);
                 $brandDiscountNominal = max(0, (float) ($item['brand_discount_nominal'] ?? $item['brandDiscountNominal'] ?? 0));
                 if ($brandDiscountNominal <= 0 && $variant) {
                     $existingItem = $order->items->firstWhere('product_variant_id', $variant->id);
-                    if ($existingItem) {
-                        $brandDiscountNominal = (float) $existingItem->brand_discount_nominal;
+                    if ($existingItem && (int) $existingItem->quantity > 0 && (float) $existingItem->brand_discount_nominal > 0) {
+                        $perUnitBrandDisc = (float) $existingItem->brand_discount_nominal / (int) $existingItem->quantity;
+                        $brandDiscountNominal = round($perUnitBrandDisc * $qty, 2);
                     } elseif ($variant->product?->brand) {
                         $brand = $variant->product->brand;
                         $value = (float) $brand->discount_value;
@@ -727,18 +778,36 @@ class OrderController extends Controller
                 $itemAddressId = $item['address_id'] ?? $item['addressId'] ?? null;
 
                 if (is_array($splits) && count($splits) > 0) {
-                    $splitsJson = json_encode($splits);
+                    $encodedSplits = json_encode(array_values($splits));
+                    $splitsJson = $encodedSplits !== false ? $encodedSplits : null;
                     $hasAnySplit = true;
                     if (!$itemAddressId && !empty($splits[0]['address']['id'])) {
-                        $itemAddressId = (int) $splits[0]['address']['id'];
+                        $itemAddressId = $splits[0]['address']['id'];
                     }
+                }
+
+                // Pastikan address_id valid di tabel addresses (alamat split lokal/sementara disimpan di splits_data)
+                if ($itemAddressId && is_numeric($itemAddressId)) {
+                    $itemAddressId = Address::where('id', (int) $itemAddressId)->exists()
+                        ? (int) $itemAddressId
+                        : null;
+                } else {
+                    $itemAddressId = null;
                 }
 
                 $computedSubtotal += $lineSubtotal;
 
+                $itemProdName = $variant?->product?->name ?? ($item['title'] ?? 'Produk PO');
+                $varParts = array_filter([
+                    $variant?->model ?? ($item['variation'] ?? $item['model'] ?? null),
+                    $variant?->size ?? ($item['size'] ?? null),
+                    $variant?->color ?? ($item['color'] ?? null),
+                ], fn ($v) => trim((string) $v) !== '');
+                $resolvedLabels[] = $itemProdName . (!empty($varParts) ? ' (' . implode(' / ', $varParts) . ')' : '') . " {$qty} pcs";
+
                 $newItemsData[] = [
                     'order_id'           => $order->id,
-                    'address_id'         => $itemAddressId ? (int) $itemAddressId : null,
+                    'address_id'         => $itemAddressId,
                     'product_variant_id' => $variant?->id,
                     'quantity'           => $qty,
                     'unit_price'         => $unitPrice,
@@ -746,13 +815,15 @@ class OrderController extends Controller
                     'discount_nominal'   => $discountNominal,
                     'brand_discount_nominal' => $brandDiscountNominal,
                     'addon_nominal'      => $addonNominal,
-                    'subtotal'           => $lineSubtotal,
+                    'subtotal'           => max(0, $lineSubtotal),
                     'splits_data'        => $splitsJson,
                     'created_at'         => now(),
                 ];
             }
 
-            DB::transaction(function () use ($order, $newItemsData, $computedSubtotal, $hasAnySplit, $user) {
+            $subtotalChanged = abs($computedSubtotal - (float) $order->subtotal) >= 0.01;
+
+            DB::transaction(function () use ($order, $newItemsData, $computedSubtotal, $hasAnySplit, $subtotalChanged, $user) {
                 // Hapus item lama dan simpan item baru
                 OrderItem::where('order_id', $order->id)->delete();
                 foreach ($newItemsData as $d) {
@@ -766,18 +837,19 @@ class OrderController extends Controller
                 }
                 $order->save();
 
-                // Sinkronisasi invoice & installments
+                // Sinkronisasi invoice & installments hanya bila nilai tagihan berubah
                 $invoice = $order->invoice;
-                if ($invoice) {
+                if ($invoice && $subtotalChanged) {
                     $invoice->total_amount = $order->total_amount;
 
                     $firstProduct = $order->items()->first()?->variant?->product;
                     $stages = TerminPlan::forProduct($firstProduct, null, now());
-                    $byType = $invoice->installments()->get()->keyBy('type');
+                    $installmentsList = $invoice->installments()->orderBy('sequence_number')->get();
+                    $byType = $installmentsList->keyBy('type');
                     $lockedTotal = 0.0;
                     $free = [];
                     foreach ($stages as $stage) {
-                        $row = $byType->get($stage['type']);
+                        $row = $byType->get($stage['type']) ?? $installmentsList->firstWhere('sequence_number', $stage['sequence']);
                         if ($row && ($row->status === 'lunas' || (float) $row->paid_amount > 0)) {
                             $lockedTotal += (float) $row->amount;
                         } else {
@@ -811,8 +883,36 @@ class OrderController extends Controller
                     'created_at' => now(),
                 ]);
             });
+
+            $newCount = count($newItemsData);
+            $newQty = (int) array_sum(array_column($newItemsData, 'quantity'));
+            if ($newCount > $oldCount) {
+                $actionLabel = 'menambah produk';
+                $notificationTitle = 'Mitra Tambah Produk Pesanan';
+            } elseif ($newCount < $oldCount) {
+                $actionLabel = 'menghapus produk';
+                $notificationTitle = 'Mitra Hapus Produk Pesanan';
+            } elseif ($newQty !== $oldQty) {
+                $actionLabel = 'mengubah jumlah produk';
+                $notificationTitle = 'Mitra Edit Produk Pesanan';
+            } elseif ($hasAnySplit && !$subtotalChanged) {
+                $actionLabel = 'mengatur alokasi pengiriman (split alamat)';
+            } else {
+                $actionLabel = 'mengedit rincian produk';
+                $notificationTitle = 'Mitra Edit Produk Pesanan';
+            }
+            $productDetailText = implode(', ', array_slice($resolvedLabels, 0, 3))
+                . (count($resolvedLabels) > 3 ? ' (+' . (count($resolvedLabels) - 3) . ' lainnya)' : '');
+            $itemActionSummary = "{$actionLabel}"
+                . ($productDetailText !== '' ? ": {$productDetailText}" : '')
+                . " ({$newCount} varian, {$newQty} pcs · Total Rp " . number_format((float) $order->total_amount, 0, ',', '.') . ')';
         } else {
             $order->save();
+        }
+
+        if (!$isAdmin) {
+            $summary = $itemActionSummary ?: 'alamat/kurir/catatan diperbarui';
+            $this->notifyAdminsOrderEdited($order, $user, $summary, $notificationTitle);
         }
 
         $fresh = $order->fresh(['items.variant.product.brand', 'items.variant.product.batch', 'items.address', 'invoice.installments', 'invoice.payments', 'address', 'user']);
@@ -822,5 +922,39 @@ class OrderController extends Controller
             'message' => "Pesanan {$order->order_number} berhasil diperbarui.",
             'data'    => OrderSerializer::payload($fresh),
         ], 200);
+    }
+
+    /**
+     * Kirim notifikasi ke seluruh Admin (owner/finance/marketing/purchasing) saat mitra
+     * mengubah pesanannya, agar perubahan langsung terlihat di modul
+     * pesanan masuk & tagihan admin.
+     */
+    private function notifyAdminsOrderEdited(Order $order, ?User $actor, string $summary, string $title = 'Pesanan mitra diperbarui'): void
+    {
+        $actorName = $actor?->nama ?? $order->user?->nama ?? 'Mitra';
+        $invoiceNo = $order->invoice?->invoice_number;
+        $orderRef = $invoiceNo && $invoiceNo !== $order->order_number
+            ? "{$order->order_number} ({$invoiceNo})"
+            : $order->order_number;
+
+        $mitraPlaceholders = implode(',', array_fill(0, count(User::MITRA_LEVELS), '?'));
+        $adminIds = User::query()
+            ->where('is_active', true)
+            ->where(function ($q) use ($mitraPlaceholders) {
+                $q->whereRaw("LOWER(TRIM(COALESCE(level, ''))) NOT IN ({$mitraPlaceholders})", User::MITRA_LEVELS)
+                  ->whereRaw("TRIM(COALESCE(level, '')) != ''");
+            })
+            ->pluck('id');
+
+        foreach ($adminIds as $adminId) {
+            Notification::create([
+                'user_id'    => (int) $adminId,
+                'title'      => $title,
+                'message'    => "{$actorName} memperbarui pesanan {$orderRef} - {$summary}.",
+                'type'       => 'order',
+                'is_read'    => false,
+                'created_at' => now(),
+            ]);
+        }
     }
 }

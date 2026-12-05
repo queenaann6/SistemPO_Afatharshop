@@ -44,7 +44,7 @@ export const stageRowsOf = (entity) => {
   if (usable.length < 2) return null;
 
   const sum = usable.reduce((total, stage) => total + percentOf(stage), 0);
-  if (Math.abs(sum - 100) > 0.01) return null;
+  if (Math.abs(sum - 100) > 2) return null;
 
   return usable.map((stage, index) => ({
     label: stage.label || stage.stage || stage.type || stageLabelFor(index, usable.length),

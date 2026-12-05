@@ -134,7 +134,7 @@ const statusFlags = (status) => {
     .trim();
   const done = /\bselesai\b/.test(text);
   const shipped = done || text.includes('dikirim');
-  const paid = text.includes('lunas') || done || text.includes('siap kirim');
+  const paid = (/\blunas\b/.test(text) && !text.includes('belum') && !text.includes('menunggu')) || done || text.includes('siap kirim');
   const rejected = text.includes('tolak') || text.includes('batal');
   const dpPaid = paid || text.includes('dp terbayar') || text.includes('diproses');
   return { done, shipped, paid, rejected, dpPaid };
@@ -200,11 +200,12 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       ? Boolean(order.aturSebelumKirim)
       : (order.ongkir === 0 || !order.ongkir || String(order.courier || order.ekspedisi || '').includes('Sebelum'));
     const ongkir = aturSebelumKirim ? 0 : (hasShipping ? num(order.ongkir) : 0);
-    const address =
-      order.mitraAddress ||
-      order.address ||
-      order.recipientAddress ||
-      (flags.dpPaid && orderCity ? `Kota ${orderCity}` : null);
+    const address = aturSebelumKirim
+      ? (order.mitraAddress || order.address || order.recipientAddress || null)
+      : (order.mitraAddress ||
+         order.address ||
+         order.recipientAddress ||
+         (flags.dpPaid && orderCity ? `Kota ${orderCity}` : null));
     const invoice = order.orderNo || order.id || `INV-${Date.now()}`;
     const paymentPlan =
       cleanPaymentStages(order.paymentStages) ||
@@ -266,14 +267,15 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       dpNominal,
       dp2Pct,
       dp2Nominal,
+      terminCount: Number(order.terminCount) || paymentPlan.length || (hasDp2 ? 3 : 2),
       pelunasanNominal:
         order.pelunasanNominal !== undefined && order.pelunasanNominal !== null
           ? num(order.pelunasanNominal)
           : Math.max(0, subtotal - dpNominal - dp2Nominal),
       paymentStages: paymentPlan,
       // Rincian termin dari invoice backend (id installment, status, bukti) —
-      // dipertahankan utuh supaya dashboard mitra terhubung ke invoice.
-      stageDetails: Array.isArray(order.paymentStages) ? order.paymentStages : null,
+      // dipertahankan utuh supaya dashboard mitra & admin terhubung ke invoice.
+      stageDetails: Array.isArray(order.paymentStages) ? order.paymentStages : (Array.isArray(order.stageDetails) ? order.stageDetails : null),
       invoiceOutstanding: order.invoiceOutstanding ?? null,
       dpStatus: order.dpStatus || (flags.rejected ? PAY.TOLAK : flags.dpPaid ? PAY.ACC : PAY.BELUM),
       dpProof: order.dpProof || '',
@@ -283,8 +285,9 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       dpNote: order.dpNote || '',
       isDpDeposit: Boolean(order.isDpDeposit),
       dpSubmittedAt: order.dpSubmittedAt ? parseProjectDate(order.dpSubmittedAt) : '',
-      dpVerifiedBy: flags.dpPaid ? 'Admin Finance' : '',
+      dpVerifiedBy: order.dpVerifiedBy || (flags.dpPaid ? 'Admin Finance' : ''),
       dpVerifiedAt: order.dpVerifiedAt ? parseProjectDate(order.dpVerifiedAt) : (flags.dpPaid ? date : ''),
+      dpPaidAt: order.dpPaidAt || '',
       dp2Status: order.dp2Status || (flags.paid ? PAY.ACC : PAY.BELUM),
       dp2Proof: order.dp2Proof || '',
       dp2PaymentId: order.dp2PaymentId ?? null,
@@ -293,8 +296,9 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       dp2Note: order.dp2Note || '',
       isDp2Deposit: Boolean(order.isDp2Deposit),
       dp2SubmittedAt: order.dp2SubmittedAt ? parseProjectDate(order.dp2SubmittedAt) : '',
-      dp2VerifiedBy: order.dp2Status === PAY.ACC ? 'Admin Finance' : '',
+      dp2VerifiedBy: order.dp2VerifiedBy || (order.dp2Status === PAY.ACC ? 'Admin Finance' : ''),
       dp2VerifiedAt: order.dp2VerifiedAt ? parseProjectDate(order.dp2VerifiedAt) : '',
+      dp2PaidAt: order.dp2PaidAt || '',
       pelunasanStatus: order.pelunasanStatus || (flags.paid ? PAY.ACC : PAY.BELUM),
       pelunasanProof: order.pelunasanProof || '',
       pelunasanPaymentId: order.pelunasanPaymentId ?? null,
@@ -303,8 +307,9 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       pelunasanNote: order.pelunasanNote || '',
       isPelunasanDeposit: Boolean(order.isPelunasanDeposit),
       pelunasanSubmittedAt: order.pelunasanSubmittedAt ? parseProjectDate(order.pelunasanSubmittedAt) : '',
-      pelunasanVerifiedBy: flags.paid ? 'Admin Finance' : '',
+      pelunasanVerifiedBy: order.pelunasanVerifiedBy || (flags.paid ? 'Admin Finance' : ''),
       pelunasanVerifiedAt: order.pelunasanVerifiedAt ? parseProjectDate(order.pelunasanVerifiedAt) : (flags.paid ? date : ''),
+      pelunasanPaidAt: order.pelunasanPaidAt || '',
       ongkir,
       ongkirAt: order.ongkirAt ? parseProjectDate(order.ongkirAt) : (ongkir > 0 || flags.paid ? date : ''),
       ekspedisi: order.courier || (aturSebelumKirim ? 'Ditentukan Sebelum Pengiriman' : ''),
@@ -327,7 +332,13 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       senderNotes: order.senderNotes || '',
       shippedAt: order.shippedAt ? parseProjectDate(order.shippedAt) : (flags.shipped ? date : ''),
       receivedAt: order.receivedAt ? parseProjectDate(order.receivedAt) : (flags.done ? date : ''),
-      shipStatus: flags.done ? SHIP.DITERIMA : flags.shipped ? SHIP.DIKIRIM : flags.paid ? SHIP.SIAP : SHIP.BELUM,
+      shipStatus: flags.done
+        ? SHIP.DITERIMA
+        : flags.shipped
+        ? SHIP.DIKIRIM
+        : flags.paid && (!order.productionStatus || String(order.productionStatus).toLowerCase() === 'ready')
+        ? SHIP.SIAP
+        : SHIP.BELUM,
       marketingStatus: (() => {
         const raw = String(order.marketingStatus || '').trim().toUpperCase();
         if (['PENDING', 'MENUNGGU', 'MENUNGGU ACC'].includes(raw)) return MKT.PENDING;
@@ -343,7 +354,7 @@ export const projectOrdersToCore = (projectOrders, { currentUser, seedMitra = []
       marketingBy: order.marketingBy || (flags.dpPaid ? 'Admin Marketing' : ''),
       marketingAt: order.marketingAt ? parseProjectDate(order.marketingAt) : (flags.dpPaid ? date : ''),
       productionStatus: order.productionStatus || (flags.paid ? PROD.READY : flags.dpPaid ? PROD.RUN : PROD.QUEUE),
-      readyAt: order.readyAt ? parseProjectDate(order.readyAt) : (flags.paid ? date : ''),
+      readyAt: order.readyAt ? parseProjectDate(order.readyAt) : (!order.productionStatus && flags.paid ? date : ''),
       addressConfirmed: Boolean(order.addressConfirmed || (num(order.ongkir) > 0)),
       addressSubmitted: Boolean(order.addressSubmitted || (num(order.ongkir) > 0)),
       address,
@@ -519,10 +530,7 @@ export const coreOrdersToProject = (coreOrders) =>
           : Math.max(0, num(order.subtotal) - num(order.dpNominal) - num(order.dp2Nominal)),
       addonNominal: num(order.addonNominal),
       pelunasanDueDate: meta.pelunasanDueDate || '',
-      sisaTagihan:
-        meta.invoiceOutstanding !== null && meta.invoiceOutstanding !== undefined
-          ? num(meta.invoiceOutstanding)
-          : orderOutstanding(order),
+      sisaTagihan: orderOutstanding(order),
       ongkir: order.aturSebelumKirim ? 0 : num(order.ongkir),
       courier: order.ekspedisi || (order.aturSebelumKirim ? 'Ditentukan Sebelum Pengiriman' : '-'),
       aturSebelumKirim: order.aturSebelumKirim !== undefined
@@ -580,7 +588,8 @@ export const coreOrdersToProject = (coreOrders) =>
       ongkirAt: order.ongkirAt || '',
       shippedAt: order.shippedAt || '',
       receivedAt: order.receivedAt || '',
-      trackingNumber: order.resi || '',
+      resi: order.resi || order.trackingNumber || '',
+      trackingNumber: order.resi || order.trackingNumber || '',
       deletedAt: order.deletedAt || '',
       deletedBy: order.deletedBy || '',
       deleteReason: order.deleteReason || '',
@@ -664,7 +673,8 @@ export const projectProductsToCore = (products) =>
         quota: Math.max(1, baseQuota + (index < remainder ? 1 : 0))
       }));
     }
-    const closeDate = parseProjectDate(product.tutupPO || product.tutupPODetail);
+    const rawCloseCandidate = product.closeDate || (product.tutupPO && product.tutupPO !== '-' ? product.tutupPO : '') || (product.tutupPODetail && product.tutupPODetail !== '-' ? product.tutupPODetail : '');
+    const closeDate = rawCloseCandidate ? parseProjectDate(rawCloseCandidate) : '';
     const closeTimeMatch = String(product.tutupPODetail || product.tutupPO || '').match(/pukul\s+(\d{1,2}:\d{2})/i);
     const rawSeries = product.rawSeries !== undefined ? product.rawSeries : (product.articleCode || '');
     const readyEstText = product.estimatedShipmentText || (product.estimatedShipment && product.estimatedShipment !== '-' ? product.estimatedShipment : '') || product.shipmentIso || '-';
@@ -686,7 +696,7 @@ export const projectProductsToCore = (products) =>
       brand: prettyBrand(product.brand, product.brandId),
       brand_id: product.brand_id ?? product.backendMeta?.brandId ?? null,
       brandId: product.brandId || null,
-      category: product.category || 'Gamis & Abaya',
+      category: typeof product.category === 'object' ? (product.category?.name || '') : (product.category || ''),
       category_id: product.category_id ?? product.backendMeta?.categoryId ?? null,
       po_batch_id: product.po_batch_id ?? product.backendMeta?.batch?.id ?? null,
       batch: product.batch || product.backendMeta?.batch?.name || '',
@@ -795,7 +805,7 @@ export const coreProductsToProject = (coreProducts, prevProducts) => {
       brand: brandName,
       brand_id: product.brand_id ?? base?.brand_id ?? null,
       brandId,
-      category: product.category || 'Gamis & Abaya',
+      category: typeof product.category === 'object' ? (product.category?.name || '') : (product.category || ''),
       category_id: product.category_id ?? base?.category_id ?? null,
       po_batch_id: product.po_batch_id ?? base?.po_batch_id ?? null,
       batch: product.batch ?? base?.batch ?? '',

@@ -126,7 +126,7 @@ export default function PurchasingOverviewTab({
                       {o.invoice} <span className="font-normal text-gray-500">· {o.mitraName}</span>
                     </p>
                     <p className="text-[10px] text-gray-400 truncate">
-                      {o.produk} {o.variant} · {o.qty} pcs · {rp(o.subtotal)}
+                      {o.produk} {o.variant} · {o.qty} pcs · <span className="whitespace-nowrap tabular-nums">{rp(o.subtotal)}</span>
                     </p>
                   </div>
                   <Button size="xs" onClick={() => setDetailInvoice(o.invoice)}>
@@ -152,7 +152,7 @@ export default function PurchasingOverviewTab({
                       {r.code} <span className="font-normal text-gray-500">· {r.purpose}</span>
                     </p>
                     <p className="text-[10px] text-gray-400">
-                      {rp(r.amount)} · diajukan {r.createdBy}
+                      <span className="whitespace-nowrap tabular-nums">{rp(r.amount)}</span> · diajukan {r.createdBy}
                     </p>
                   </div>
                   <Button size="xs" variant="outline" onClick={() => { setPrDetailId(r.id); goTo('pengajuan'); }}>
@@ -228,8 +228,8 @@ export default function PurchasingOverviewTab({
                         {p.brand} · {p.invoiceCount} invoice
                       </p>
                     </td>
-                    <td className={`${TD} text-right font-semibold`}>{p.qtySold}</td>
-                    <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap`}>{rp(p.omzet)}</td>
+                    <td className={`${TD} text-right font-semibold tabular-nums`}>{p.qtySold}</td>
+                    <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(p.omzet)}</td>
                     <td className={`${TD} text-right hidden xl:table-cell`}>
                       <Badge tone={p.remaining === 0 ? 'red' : p.remaining < 10 ? 'amber' : 'emerald'}>
                         {p.remaining} pcs

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import api, { mediaUrl } from '../../../services/api';
-import { dbId, mapBrandToCore, mapOrderToProjectOrder, mapSupplier, normalizeLevel } from '../../../services/adapters';
+import { dbId, mapBrandToCore, mapCategories, mapCategory, mapOrderToProjectOrder, mapSupplier, normalizeLevel } from '../../../services/adapters';
 import { projectOrderToCore } from '../projectBridge';
 import { DEFAULT_DP_PCT, defaultStagePcts, dpPercentFor } from '../../../utils/terminScheme';
 import ProductCatalogModal from '../ProductCatalogModal';
@@ -77,6 +77,7 @@ import {
   daysAgo,
   diffDays,
   downloadCSV,
+  effectiveProd,
   feeNominalFor,
   feeTypeFor,
   isBrandMatch,
@@ -218,7 +219,10 @@ export default function PurchasingDashboard({
   onChangeCategories,
   onChangeBankAccounts,
   onChangeCouriers,
-  onPrintInvoice
+  onPrintInvoice,
+  serverNotifications = [],
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead
 }) {
   const me = currentUser || DEFAULT_USER;
   const seed = useMemo(() => createSeedData(), []);
@@ -407,15 +411,16 @@ export default function PurchasingDashboard({
     setSettingsForm({ ...settings });
   }, [settings]);
 
-  // Sinkronisasi otomatis Brand, Supplier & Batches langsung dari database backend
+  // Sinkronisasi otomatis Brand, Supplier, Batches & Categories langsung dari database backend
   useEffect(() => {
     let cancelled = false;
     const syncBrandsAndSuppliers = async () => {
       try {
-        const [brandsRes, suppliersRes, batchesRes] = await Promise.allSettled([
+        const [brandsRes, suppliersRes, batchesRes, categoriesRes] = await Promise.allSettled([
           api.management.brands().catch(() => api.brands()),
           api.management.suppliers().catch(() => api.suppliers()),
-          api.management.batches().catch(() => ({ data: [] }))
+          api.management.batches().catch(() => ({ data: [] })),
+          api.management.categories().catch(() => api.categories())
         ]);
         if (cancelled) return;
         if (brandsRes.status === 'fulfilled' && Array.isArray(brandsRes.value?.data)) {
@@ -427,8 +432,11 @@ export default function PurchasingDashboard({
         if (batchesRes.status === 'fulfilled' && Array.isArray(batchesRes.value?.data)) {
           commitBatches(batchesRes.value.data.map(normalizeBatch).filter(Boolean));
         }
+        if (categoriesRes.status === 'fulfilled' && Array.isArray(categoriesRes.value?.data)) {
+          commitCategories(mapCategories(categoriesRes.value.data));
+        }
       } catch (e) {
-        console.warn('Gagal sinkronisasi data master brand/supplier/batches:', e);
+        console.warn('Gagal sinkronisasi data master brand/supplier/batches/kategori:', e);
       }
     };
     syncBrandsAndSuppliers();
@@ -452,15 +460,15 @@ export default function PurchasingDashboard({
     [paymentRequests]
   );
   const activeOrders = useMemo(
-    () => orders.filter((o) => !['selesai', 'ditolak'].includes(orderStage(o))),
+    () => orders.filter((o) => !o.deletedAt && !['selesai', 'ditolak'].includes(orderStage(o))),
     [orders]
   );
   const omzet = useMemo(
-    () => sumBy(orders.filter((o) => o.marketingStatus !== MKT.TOLAK), (o) => o.subtotal),
+    () => sumBy(orders.filter((o) => !o.deletedAt && o.marketingStatus !== MKT.TOLAK), (o) => o.subtotal),
     [orders]
   );
   const dpCollected = useMemo(
-    () => sumBy(orders.filter((o) => isPaid(o.dpStatus)), (o) => o.dpNominal),
+    () => sumBy(orders.filter((o) => !o.deletedAt && o.marketingStatus !== MKT.TOLAK && isPaid(o.dpStatus)), (o) => o.dpNominal),
     [orders]
   );
   const stageCounts = useMemo(() => {
@@ -476,7 +484,7 @@ export default function PurchasingDashboard({
     () =>
       products.map((p) => {
         const list = orders.filter((o) => {
-          if (o.marketingStatus === MKT.TOLAK) return false;
+          if (o.marketingStatus === MKT.TOLAK || o.deletedAt) return false;
           if (o.produkId === p.id) return true;
           if (p.projectId && (o.produkId === `p-${p.projectId}` || String(o.produkId) === String(p.projectId))) return true;
           if (o.produk && p.title && String(o.produk).trim().toLowerCase() === String(p.title).trim().toLowerCase()) return true;
@@ -543,8 +551,11 @@ export default function PurchasingDashboard({
   /* Isi menu Ekspor Laporan: seluruh baris, tidak mengikuti filter/paginasi tab. */
   const exportSections = useMemo(() => {
     const validOrders = orders.filter((o) => o.marketingStatus !== MKT.TOLAK);
+    const totalJualOf = (o) => num(o.gross) || num(o.subtotal) + num(o.feeMitraNominal);
+    const jualMitraOf = (o) => num(o.subtotal);
+    const setorPusatOf = (o) => totalJualOf(o) - num(o.brandDiscountNominal);
     const companyFeeOf = (o) =>
-      num(o.feeCompanyNominal) || Math.max(0, num(o.brandDiscountNominal) - num(o.feeMitraNominal));
+      num(o.feeCompanyNominal) || (jualMitraOf(o) - setorPusatOf(o));
 
     const brandRecap = brands.map((b) => {
       const list = validOrders.filter(
@@ -560,7 +571,7 @@ export default function PurchasingDashboard({
         products.filter((p) => isBrandMatch(p, b)).length,
         list.length,
         sumBy(list, (o) => num(o.qty)),
-        sumBy(list, (o) => num(o.subtotal)),
+        sumBy(list, totalJualOf),
         sumBy(list, (o) => num(o.brandDiscountNominal)),
         sumBy(list, (o) => num(o.feeMitraNominal)),
         sumBy(list, companyFeeOf)
@@ -569,7 +580,7 @@ export default function PurchasingDashboard({
 
     const levelRecap = LEVELS.map((levelName) => {
       const list = validOrders.filter((o) => (o.level || o.mitraLevel) === levelName);
-      const omzetLevel = sumBy(list, (o) => num(o.subtotal));
+      const omzetLevel = sumBy(list, totalJualOf);
       const company = sumBy(list, companyFeeOf);
       return [
         levelName,
@@ -587,10 +598,12 @@ export default function PurchasingDashboard({
       ['Total Pesanan', validOrders.length],
       ['Menunggu ACC Marketing', pendingAcc.length],
       ['Total Qty', sumBy(validOrders, (o) => num(o.qty))],
-      ['Omzet (Rp)', sumBy(validOrders, (o) => num(o.subtotal))],
-      ['Diskon Pabrik (Rp)', sumBy(validOrders, (o) => num(o.brandDiscountNominal))],
-      ['Fee Mitra (Rp)', sumBy(validOrders, (o) => num(o.feeMitraNominal))],
-      ['Fee Perusahaan (Rp)', sumBy(validOrders, companyFeeOf)],
+      ['Omzet / Total Harga Jual (Rp)', sumBy(validOrders, totalJualOf)],
+      ['Harga Setor Pusat (Rp)', sumBy(validOrders, setorPusatOf)],
+      ['Harga Jual ke Mitra (Rp)', sumBy(validOrders, jualMitraOf)],
+      ['Diskon Pusat / Pabrik (Rp)', sumBy(validOrders, (o) => num(o.brandDiscountNominal))],
+      ['Diskon Mitra / Fee Mitra (Rp)', sumBy(validOrders, (o) => num(o.feeMitraNominal))],
+      ['Fee Kami (Rp)', sumBy(validOrders, companyFeeOf)],
       ['Jumlah Produk', products.length],
       ['Jumlah Brand', brands.length]
     ];
@@ -600,7 +613,7 @@ export default function PurchasingDashboard({
         id: 'ringkasan',
         label: 'Ringkasan',
         sheetName: 'Ringkasan',
-        desc: 'Angka utama pesanan masuk, omzet, dan fee perusahaan.',
+        desc: 'Angka utama pesanan masuk: omzet (total harga jual), harga setor pusat, harga jual ke mitra, dan fee kami.',
         headers: ['Metrik', 'Nilai'],
         numericCols: [1],
         sum: false,
@@ -610,10 +623,10 @@ export default function PurchasingDashboard({
         id: 'pesanan',
         label: 'Daftar Pesanan',
         sheetName: 'Pesanan',
-        desc: 'Semua pesanan PO: nilai, diskon pabrik, fee mitra & perusahaan, DP, pelunasan, ongkir, status, dan tahap proses.',
+        desc: 'Semua pesanan PO: nilai, diskon pabrik, fee mitra & fee kami, DP, pelunasan, ongkir, status, dan tahap proses.',
         headers: [
           'Invoice', 'Tanggal', 'Mitra', 'Level', 'Brand', 'Produk', 'Varian', 'Qty',
-          'Nilai (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)',
+          'Nilai (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)',
           'DP (Rp)', 'Status DP', 'Pelunasan (Rp)', 'Status Pelunasan',
           'Ongkir (Rp)', 'Status Ongkir', 'Sisa (Rp)', 'Tahap'
         ],
@@ -646,10 +659,10 @@ export default function PurchasingDashboard({
         id: 'rekap_brand',
         label: 'Rekap Brand & Fee',
         sheetName: 'Rekap Brand',
-        desc: 'Diskon pabrik tiap brand, fee per level mitra, omzet, dan fee perusahaan.',
+        desc: 'Diskon pabrik tiap brand, fee per level mitra, omzet (total harga jual), dan fee kami.',
         headers: [
           'Brand', 'Diskon Pabrik (%)', 'Fee DB (%)', 'Fee Sub DB (%)', 'Fee Agen (%)', 'Fee Reseller (%)',
-          'Jumlah Produk', 'Invoice', 'Qty', 'Omzet (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)'
+          'Jumlah Produk', 'Invoice', 'Qty', 'Omzet (Rp)', 'Diskon Pabrik (Rp)', 'Fee Mitra (Rp)', 'Fee Kami (Rp)'
         ],
         numericCols: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
         currencyCols: [9, 10, 11, 12],
@@ -661,10 +674,10 @@ export default function PurchasingDashboard({
         id: 'rekap_fee_level',
         label: 'Rekap Fee per Level',
         sheetName: 'Rekap Fee Level',
-        desc: 'Keuntungan perusahaan per level mitra: diskon pabrik dikurangi fee mitra.',
+        desc: 'Keuntungan perusahaan per level mitra: harga jual ke mitra dikurangi harga setor pusat.',
         headers: [
           'Level', 'Invoice', 'Qty', 'Omzet (Rp)', 'Diskon Pabrik (Rp)',
-          'Fee Mitra (Rp)', 'Fee Perusahaan (Rp)', 'Margin Fee (%)'
+          'Fee Mitra (Rp)', 'Fee Kami (Rp)', 'Margin Fee (%)'
         ],
         numericCols: [1, 2, 3, 4, 5, 6, 7],
         currencyCols: [3, 4, 5, 6],
@@ -714,11 +727,14 @@ export default function PurchasingDashboard({
   const mitraRows = useMemo(
     () =>
       mitra.map((m) => {
+        const mName = String(m.name || '').trim().toLowerCase();
         const list = orders.filter(
           (o) =>
-            String(o.mitraId) === String(m.id) ||
-            (dbId(o.mitraId) && dbId(o.mitraId) === dbId(m)) ||
-            (o.mitraName && o.mitraName === m.name)
+            !o.deletedAt &&
+            o.marketingStatus !== MKT.TOLAK &&
+            (String(o.mitraId) === String(m.id) ||
+              (dbId(o.mitraId) && dbId(o.mitraId) === dbId(m)) ||
+              (o.mitraName && mName && String(o.mitraName).trim().toLowerCase() === mName))
         );
         return {
           ...m,
@@ -798,10 +814,10 @@ export default function PurchasingDashboard({
     [paymentRequests, prDetailId]
   );
   const draftPreview = useMemo(() => {
-    const p = products.find((x) => x.id === draft.produkId);
-    const m = mitra.find((x) => x.id === draft.mitraId);
+    const p = products.find((x) => String(x.id) === String(draft.produkId));
+    const m = mitra.find((x) => String(x.id) === String(draft.mitraId));
     const b = brands.find((x) => x.name === p?.brand);
-    const v = p?.variants.find((x) => x.id === draft.variantId);
+    const v = p?.variants.find((x) => String(x.id) === String(draft.variantId));
     const pricing = variantPricing(p, v);
     const feeNominal = feeNominalFor(b, m?.level, pricing.price);
     const brandDiscountNominal = brandDiscountNominalFor(b, pricing.price);
@@ -829,6 +845,29 @@ export default function PurchasingDashboard({
 
   const notifications = useMemo(
     () => [
+      ...(Array.isArray(serverNotifications) ? serverNotifications : []).slice(0, 12).map((sn) => {
+        const orderMatch = String(sn.sub || sn.title || '').match(/(?:PO|INV)-[A-Z0-9-]+/i);
+        const matchedOrder = orderMatch
+          ? orders.find((o) => String(o.invoice || '').toUpperCase() === orderMatch[0].toUpperCase())
+          : null;
+        return {
+          id: `srv-${sn.id}`,
+          title: sn.title,
+          sub: sn.sub,
+          tone: sn.tone || 'blue',
+          unread: !sn.read,
+          onRead: () => onMarkNotificationRead?.(sn),
+          onClick: () => {
+            onMarkNotificationRead?.(sn);
+            if (matchedOrder) {
+              setDetailInvoice(matchedOrder.invoice);
+              setActiveMenu('pesanan');
+            } else {
+              setActiveMenu('acc_pesanan');
+            }
+          }
+        };
+      }),
       ...closingPo.map((p) => ({
         id: `po-close-${p.id}`,
         title: `${p.title} ${p.daysLeft === 0 ? 'tutup PO hari ini' : `lewat jadwal ${Math.abs(p.daysLeft)} hari`}`,
@@ -864,7 +903,7 @@ export default function PurchasingDashboard({
         }
       }))
     ],
-    [closingPo, pendingAcc, marketingPR, mitra]
+    [serverNotifications, orders, closingPo, pendingAcc, marketingPR, mitra]
   );
 
   const menus = useMemo(
@@ -934,19 +973,19 @@ export default function PurchasingDashboard({
           { id: 'ekspedisi', label: 'Ekspedisi', title: 'Master Ekspedisi Pengiriman', icon: 'truck' }
         ]
       },
-      { id: 'terhapus', label: 'Penjualan Terhapus', title: 'Penjualan Terhapus', icon: 'trash' },
+      { id: 'terhapus', label: 'Penjualan Terhapus', title: 'Penjualan Terhapus', icon: 'trash', badge: deletedOrders.length || null },
       { id: 'ekspor_laporan', label: 'Ekspor Laporan', title: 'Unduh Laporan Lengkap (Excel)', icon: 'download' },
       { id: 'pengaturan_akun', label: 'Pengaturan Akun', title: 'Pengaturan Profil & Keamanan', icon: 'settings' }
     ],
-    [pendingAcc.length, marketingPR.length, mitra]
+    [pendingAcc.length, marketingPR.length, mitra, deletedOrders.length]
   );
 
   /* --------------------------------------------------------------- handlers */
   const serverFail = (err, action) =>
-    toast(`${action} gagal: ${err?.message || 'server tidak merespons.'}`, 'error');
+    toast(`${action} gagal: ${err?.message || 'terjadi gangguan koneksi.'}`, 'error');
 
   const notOnServer = (label) =>
-    toast(`${label} ini belum tersimpan di server. Tambahkan lewat portal lebih dulu.`, 'error');
+    toast(`${label} belum tersimpan. Silakan tambahkan lebih dulu.`, 'error');
 
   // Produk dashboard memakai id "p-<id database>", jadi id numeriknya ada di projectId.
   const productDbId = (p) => dbId(p) || (num(p?.projectId) > 0 ? num(p.projectId) : null);
@@ -971,6 +1010,9 @@ export default function PurchasingDashboard({
     try {
       if (Object.keys(body).length) await api.management.updateOrderStatus(targetId, body);
       commitOrders((prev) => prev.map((o) => (o.invoice === invoice ? { ...o, ...patch } : o)));
+      if (Object.keys(body).length && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+      }
       return true;
     } catch (err) {
       serverFail(err, `Perubahan status ${invoice}`);
@@ -1068,7 +1110,7 @@ export default function PurchasingDashboard({
   };
 
   const openWA = (o, kind) => {
-    const text = buildWA(kind, o, { ...settings, banks: bankAccounts });
+    const text = buildWA(kind, o, { ...settings, senderName: me?.name || settings?.senderName, banks: bankAccounts });
     window.open(waLink(o.phone, text), '_blank');
   };
 
@@ -1097,6 +1139,9 @@ export default function PurchasingDashboard({
         if (o.marketingStatus !== MKT.TOLAK) adjustQuota(o, -num(o.qty));
         setReasonModal(null);
         setDetailInvoice(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+        }
         toast(`${o.invoice} dipindahkan ke Penjualan Terhapus.`, 'warning');
       }
     });
@@ -1125,6 +1170,9 @@ export default function PurchasingDashboard({
       ...prev
     ]);
     if (o.marketingStatus !== MKT.TOLAK) adjustQuota(o, num(o.qty));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+    }
     toast(`${o.invoice} berhasil dipulihkan.`);
   };
 
@@ -1140,6 +1188,9 @@ export default function PurchasingDashboard({
     commitDeletedOrders((prev) => prev.filter((x) => x.invoice !== o.invoice));
     setTrashSelected((prev) => prev.filter((inv) => inv !== o.invoice));
     if (detailInvoice === o.invoice) setDetailInvoice(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+    }
     toast(`Pesanan ${o.invoice} berhasil dihapus permanen.`, 'warning');
   };
 
@@ -1164,15 +1215,22 @@ export default function PurchasingDashboard({
       danger: true,
       onConfirm: async () => {
         setConfirmModal(null);
-        await Promise.allSettled(
-          deletedOrders.map((o) => {
-            const targetId = dbId(o) || (num(o.id) > 0 ? num(o.id) : null) || o.invoice;
-            return targetId ? api.management.deleteOrder(targetId) : Promise.resolve();
-          })
+        const serverTargets = deletedOrders.filter(
+          (o) => dbId(o) || num(o.id) > 0 || o.invoice
         );
+        if (serverTargets.length > 0) {
+          try {
+            await api.management.emptyTrashedOrders();
+          } catch (err) {
+            return serverFail(err, 'Mengosongkan arsip terhapus');
+          }
+        }
         commitDeletedOrders([]);
         setTrashSelected([]);
         setDetailInvoice(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+        }
         toast('Seluruh pesanan di arsip terhapus berhasil dihapus permanen.', 'warning');
       }
     });
@@ -1180,7 +1238,8 @@ export default function PurchasingDashboard({
 
   const askDeleteSelectedTrash = () => {
     if (trashSelected.length === 0) return;
-    const targets = deletedOrders.filter((o) => trashSelected.includes(o.invoice));
+    const selectedSet = new Set(trashSelected);
+    const targets = deletedOrders.filter((o) => selectedSet.has(o.invoice));
     setConfirmModal({
       title: 'Hapus Permanen Pesanan Terpilih',
       message: `Hapus permanen ${targets.length} pesanan yang dipilih dari arsip? Tindakan ini tidak dapat dibatalkan.`,
@@ -1188,15 +1247,22 @@ export default function PurchasingDashboard({
       danger: true,
       onConfirm: async () => {
         setConfirmModal(null);
-        await Promise.allSettled(
-          targets.map((o) => {
-            const targetId = dbId(o) || (num(o.id) > 0 ? num(o.id) : null) || o.invoice;
-            return targetId ? api.management.deleteOrder(targetId) : Promise.resolve();
-          })
-        );
-        commitDeletedOrders((prev) => prev.filter((o) => !trashSelected.includes(o.invoice)));
+        const targetIds = targets
+          .map((o) => dbId(o) || (num(o.id) > 0 ? num(o.id) : null) || o.invoice)
+          .filter(Boolean);
+        if (targetIds.length > 0) {
+          try {
+            await api.management.emptyTrashedOrders(targetIds);
+          } catch (err) {
+            return serverFail(err, 'Menghapus permanen pesanan terpilih');
+          }
+        }
+        commitDeletedOrders((prev) => prev.filter((o) => !selectedSet.has(o.invoice)));
         setTrashSelected([]);
-        if (trashSelected.includes(detailInvoice)) setDetailInvoice(null);
+        if (selectedSet.has(detailInvoice)) setDetailInvoice(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+        }
         toast(`${targets.length} pesanan berhasil dihapus permanen.`, 'warning');
       }
     });
@@ -1216,7 +1282,7 @@ export default function PurchasingDashboard({
       if (settled[idx]?.status === 'fulfilled') restoredInvoices.add(o.invoice);
     });
     if (!restoredInvoices.size) {
-      return toast('Gagal memulihkan pesanan terpilih dari server.', 'error');
+      return toast('Gagal memulihkan pesanan terpilih.', 'error');
     }
     const restoredTargets = targets.filter((o) => restoredInvoices.has(o.invoice));
     commitDeletedOrders((prev) => prev.filter((o) => !restoredInvoices.has(o.invoice)));
@@ -1235,12 +1301,12 @@ export default function PurchasingDashboard({
     if (!draft.mitraId) return toast('Pilih mitra terlebih dahulu.', 'error');
     if (!draft.produkId) return toast('Pilih produk PO.', 'error');
     if (!draft.variantId) return toast('Pilih varian produk.', 'error');
-    const p = products.find((x) => x.id === draft.produkId);
-    const v = p?.variants.find((x) => x.id === draft.variantId);
+    const p = products.find((x) => String(x.id) === String(draft.produkId));
+    const v = p?.variants.find((x) => String(x.id) === String(draft.variantId));
     const qty = num(draft.qty);
     if (!qty || qty < 1) return toast('Qty minimal 1 pcs.', 'error');
     const stagedQty = sumBy(
-      draftList.filter((d) => d.variantId === draft.variantId),
+      draftList.filter((d) => String(d.variantId) === String(draft.variantId)),
       (d) => d.qty
     );
     const remaining = num(v?.quota) - num(v?.used) - stagedQty;
@@ -1257,11 +1323,13 @@ export default function PurchasingDashboard({
       1000
     );
     const currentDrafts = [...draftList];
-    const created = currentDrafts.map((item, i) => {
-      const p = products.find((x) => x.id === item.produkId);
-      const m = mitra.find((x) => x.id === item.mitraId);
+    const groupsMap = new Map();
+
+    currentDrafts.forEach((item) => {
+      const p = products.find((x) => String(x.id) === String(item.produkId));
+      const m = mitra.find((x) => String(x.id) === String(item.mitraId));
       const b = brands.find((x) => x.name === p?.brand);
-      const v = p?.variants.find((x) => x.id === item.variantId);
+      const v = p?.variants.find((x) => String(x.id) === String(item.variantId));
       const pricing = variantPricing(p, v);
       const feeNominal = feeNominalFor(b, m?.level, pricing.price);
       const brandDiscountNominal = brandDiscountNominalFor(b, pricing.price);
@@ -1273,7 +1341,70 @@ export default function PurchasingDashboard({
         brandDiscountNominal,
         dpPct: item.dpPct
       });
+
+      const groupKey = item.produkId
+        ? `${String(item.mitraId)}::${String(item.produkId)}`
+        : `${String(item.mitraId)}::${String(item.key)}`;
+
+      if (!groupsMap.has(groupKey)) {
+        groupsMap.set(groupKey, {
+          mitra: m,
+          product: p,
+          brand: b,
+          dpPct: item.dpPct,
+          notesList: [],
+          draftItems: [],
+          lines: []
+        });
+      }
+      const grp = groupsMap.get(groupKey);
+      grp.draftItems.push(item);
+      if (item.notes && String(item.notes).trim()) {
+        grp.notesList.push(String(item.notes).trim());
+      }
+
+      const existingLine = grp.lines.find((l) => String(l.variantId) === String(v?.id));
+      if (existingLine) {
+        const mergedQty = existingLine.qty + item.qty;
+        existingLine.qty = mergedQty;
+        existingLine.amounts = calcOrderAmount({
+          price: pricing.price,
+          qty: mergedQty,
+          feeNominal,
+          brandDiscountNominal,
+          dpPct: grp.dpPct
+        });
+      } else {
+        grp.lines.push({
+          variantId: v?.id,
+          variantLabel: variantLabel(v),
+          qty: item.qty,
+          price: pricing.price,
+          addon: pricing.addon,
+          disc,
+          amounts
+        });
+      }
+    });
+
+    const created = Array.from(groupsMap.values()).map((grp, i) => {
+      const m = grp.mitra;
+      const p = grp.product;
+      const lines = grp.lines;
+      const totalQty = sumBy(lines, (l) => l.qty);
+      const totalGross = sumBy(lines, (l) => l.amounts.gross);
+      const totalDiscountNominal = sumBy(lines, (l) => l.amounts.discountNominal);
+      const totalFeeMitraNominal = sumBy(lines, (l) => l.amounts.feeMitraNominal);
+      const totalBrandDiscountNominal = sumBy(lines, (l) => l.amounts.brandDiscountNominal);
+      const totalFeeCompanyNominal = totalBrandDiscountNominal - totalFeeMitraNominal;
+      const totalSubtotal = sumBy(lines, (l) => l.amounts.subtotal);
+      const dpPct = grp.dpPct;
+      const dpNominal = Math.round((totalSubtotal * num(dpPct)) / 100);
+      const pelunasanNominal = Math.max(0, totalSubtotal - dpNominal);
+      const disc = totalGross ? Math.round((totalDiscountNominal / totalGross) * 10000) / 100 : (lines[0]?.disc || 0);
+      const unitPrice = lines.length === 1 ? lines[0].price : Math.round(totalSubtotal / Math.max(1, totalQty));
       const invoice = `INV-${maxInv + 1 + i}`;
+
       return {
         id: invoice,
         invoice,
@@ -1285,20 +1416,20 @@ export default function PurchasingDashboard({
         brand: p?.brand,
         produkId: p?.id,
         produk: p?.title,
-        variantId: v?.id,
-        variant: variantLabel(v),
-        qty: item.qty,
-        price: pricing.price,
-        addon: pricing.addon,
+        variantId: lines[0]?.variantId,
+        variant: lines.map((l) => l.variantLabel).filter(Boolean).join(' · '),
+        qty: totalQty,
+        price: unitPrice,
+        addon: 0,
         discountPct: disc,
-        discountNominal: amounts.discountNominal,
-        feeMitraNominal: amounts.feeMitraNominal,
-        brandDiscountNominal: amounts.brandDiscountNominal,
-        feeCompanyNominal: amounts.feeCompanyNominal,
-        subtotal: amounts.subtotal,
-        dpPct: item.dpPct,
-        dpNominal: amounts.dpNominal,
-        pelunasanNominal: amounts.pelunasanNominal,
+        discountNominal: totalDiscountNominal,
+        feeMitraNominal: totalFeeMitraNominal,
+        brandDiscountNominal: totalBrandDiscountNominal,
+        feeCompanyNominal: totalFeeCompanyNominal,
+        subtotal: totalSubtotal,
+        dpPct,
+        dpNominal,
+        pelunasanNominal,
         paymentStages: Array.isArray(p?.paymentStages) ? p.paymentStages : [],
         dpStatus: PAY.BELUM,
         dpProof: '',
@@ -1329,16 +1460,16 @@ export default function PurchasingDashboard({
         readyAt: '',
         address: null,
         createdBy: me.name,
-        notes: item.notes,
+        notes: [...new Set(grp.notesList)].join('; '),
         revisionNote: '',
-        cancelReason: ''
+        cancelReason: '',
+        lines,
+        draftItems: grp.draftItems
       };
     });
 
     const results = await Promise.allSettled(
       created.map(async (item) => {
-        const addonTotal = (item.addon || 0) * item.qty;
-        const netFee = addonTotal - (item.discountNominal || 0);
         const payload = {
           user_id: dbId(item.mitraId) || (typeof item.mitraId === 'number' ? item.mitraId : null),
           order_number: item.invoice,
@@ -1346,21 +1477,22 @@ export default function PurchasingDashboard({
           subtotal: item.subtotal,
           shipping_cost: item.ongkir || 0,
           total_amount: (item.subtotal || 0) + (item.ongkir || 0),
+          dp_pct: num(item.dpPct),
           notes: item.notes,
           status: 'Menunggu DP',
           marketing_status: 'ACC',
           marketing_by: me.name,
-          items: [{
+          items: item.lines.map((line) => ({
             product_id: dbId(item.produkId) || item.produkId,
-            product_variant_id: dbId(item.variantId) || (typeof item.variantId === 'number' ? item.variantId : null),
-            quantity: item.qty,
-            unit_price: item.price,
-            addon_nominal: addonTotal,
-            fee: netFee,
-            discount_nominal: item.discountNominal || 0,
-            brand_discount_nominal: item.brandDiscountNominal || 0,
-            subtotal: item.subtotal
-          }]
+            product_variant_id: dbId(line.variantId) || (typeof line.variantId === 'number' ? line.variantId : null),
+            quantity: line.qty,
+            unit_price: line.price,
+            addon_nominal: 0,
+            fee: -(line.amounts.discountNominal || 0),
+            discount_nominal: line.amounts.discountNominal || 0,
+            brand_discount_nominal: line.amounts.brandDiscountNominal || 0,
+            subtotal: line.amounts.subtotal
+          }))
         };
         const res = await api.management.createOrder(payload);
         return { localItem: item, srv: res?.data };
@@ -1368,18 +1500,21 @@ export default function PurchasingDashboard({
     );
 
     const succeeded = [];
-    const failed = [];
+    const failedDraftItems = [];
+    let firstFailReason = '';
     results.forEach((r, idx) => {
       if (r.status === 'fulfilled' && r.value?.srv) {
         succeeded.push(r.value);
       } else {
-        failed.push({ draft: currentDrafts[idx], reason: r.reason?.message || 'Gagal terhubung ke server' });
+        if (!firstFailReason) firstFailReason = r.reason?.message || 'Gagal memproses pesanan';
+        failedDraftItems.push(...(created[idx]?.draftItems || []));
       }
     });
 
     if (succeeded.length > 0) {
       const serverVariantUsed = {};
       const mappedSucceeded = succeeded.map(({ localItem, srv }) => {
+        const { lines: _dropLines, draftItems: _dropDrafts, ...cleanLocalItem } = localItem;
         const mappedCore = projectOrderToCore(
           mapOrderToProjectOrder(srv, currentUser || {}),
           { currentUser, seedMitra: mitra, products: productsProp || seed.products }
@@ -1390,7 +1525,7 @@ export default function PurchasingDashboard({
           }
         });
         return {
-          ...localItem,
+          ...cleanLocalItem,
           ...mappedCore,
           id: srv.id || mappedCore.id,
           backendId: srv.id ?? mappedCore.backendId,
@@ -1402,8 +1537,9 @@ export default function PurchasingDashboard({
       commitOrders((prev) => [...mappedSucceeded, ...prev]);
       commitProducts((prev) =>
         prev.map((p) => {
-          const itemsForProduct = succeeded.filter(({ localItem }) => localItem.produkId === p.id);
+          const itemsForProduct = succeeded.filter(({ localItem }) => String(localItem.produkId) === String(p.id));
           if (!itemsForProduct.length) return p;
+          const orderedLines = itemsForProduct.flatMap(({ localItem }) => localItem.lines || [localItem]);
           return {
             ...p,
             variants: p.variants.map((v) => {
@@ -1411,18 +1547,18 @@ export default function PurchasingDashboard({
               if (srvUsed !== undefined) {
                 return { ...v, used: srvUsed };
               }
-              const qty = sumBy(itemsForProduct.filter(({ localItem }) => localItem.variantId === v.id), ({ localItem }) => localItem.qty);
+              const qty = sumBy(orderedLines.filter((l) => String(l.variantId) === String(v.id)), (l) => l.qty);
               return qty ? { ...v, used: num(v.used) + qty } : v;
             })
           };
         })
       );
-      toast(`${succeeded.length} pesanan berhasil diterbitkan dan stok disinkronkan.`);
+      toast(`${succeeded.length} invoice pesanan berhasil diterbitkan dan stok disinkronkan.`);
     }
 
-    if (failed.length > 0) {
-      setDraftList(failed.map((f) => f.draft));
-      toast(`${failed.length} pesanan manual gagal tersimpan ke server: ${failed[0].reason}`, 'error');
+    if (failedDraftItems.length > 0) {
+      setDraftList(failedDraftItems);
+      toast(`Gagal menyimpan perubahan: ${firstFailReason}`, 'error');
     } else {
       setDraftList([]);
       setActiveMenu('pesanan');
@@ -1541,8 +1677,8 @@ export default function PurchasingDashboard({
       name: f.title,
       brand: f.brand,
       brand_id: f.brand_id || undefined,
-      category: f.category,
-      category_id: f.category_id || undefined,
+      category: f.category || '',
+      category_id: f.category_id ?? null,
       series: cleanSeries,
       rawSeries: cleanSeries,
       batch: f.batch || '',
@@ -1591,8 +1727,8 @@ export default function PurchasingDashboard({
       name: f.title.trim(),
       brand: f.brand,
       brand_id: f.brand_id || undefined,
-      category: f.category,
-      category_id: f.category_id || undefined,
+      category: f.category || '',
+      category_id: f.category_id ?? null,
       batch: f.batch || '',
       po_batch_id: f.po_batch_id ?? null,
       series: cleanSeries || null,
@@ -1674,7 +1810,8 @@ export default function PurchasingDashboard({
                 is_closed: resolvedStatus === 'closed',
                 batch: updatedData?.batch ?? payload.batch,
                 brand_id: updatedData?.brand_id ?? payload.brand_id ?? p.brand_id,
-                category_id: updatedData?.category_id ?? payload.category_id ?? p.category_id,
+                category: updatedData?.category !== undefined ? (updatedData.category || '') : (payload.category || ''),
+                category_id: updatedData?.category_id !== undefined ? updatedData.category_id : (payload.category_id ?? p.category_id ?? null),
                 po_batch_id: updatedData?.po_batch_id !== undefined ? updatedData.po_batch_id : (payload.po_batch_id ?? null),
                 openDate: updatedData?.open_date || payload.openDate,
                 closeDate: updatedData?.close_date || payload.closeDate,
@@ -1713,6 +1850,8 @@ export default function PurchasingDashboard({
     const newP = {
       id: newId,
       ...payload,
+      category: serverProduct?.category !== undefined ? (serverProduct.category || '') : (payload.category || ''),
+      category_id: serverProduct?.category_id !== undefined ? serverProduct.category_id : (payload.category_id ?? null),
       backendId: serverProduct?.id ?? null,
       status: computedStatus,
       createdAt: todayISO(),
@@ -1852,8 +1991,8 @@ export default function PurchasingDashboard({
     setVariantModal({ productId: newId, form: { ...blankVariantForm } });
     toast(
       withServerIds.length
-        ? `Produk ${f.title} dibuat dengan ${withServerIds.length} varian dan tersimpan di database.`
-        : `Produk ${f.title} dibuat dan tersimpan di database.`
+        ? `Produk ${f.title} berhasil dibuat dengan ${withServerIds.length} varian.`
+        : `Produk ${f.title} berhasil dibuat.`
     );
   };
 
@@ -2169,7 +2308,7 @@ export default function PurchasingDashboard({
     }
     setConfirmModal({
       title: 'Hapus brand',
-      message: `Hapus brand "${b.name}"? Data akan dihapus dari server dan database.`,
+      message: `Hapus brand "${b.name}"? Tindakan ini tidak dapat dibatalkan.`,
       confirmLabel: 'Hapus brand',
       danger: true,
       onConfirm: async () => {
@@ -2241,7 +2380,7 @@ export default function PurchasingDashboard({
     }
     setConfirmModal({
       title: 'Hapus supplier',
-      message: `Hapus supplier "${s.name}"? Data akan dihapus dari server dan database.`,
+      message: `Hapus supplier "${s.name}"? Tindakan ini tidak dapat dibatalkan.`,
       confirmLabel: 'Hapus supplier',
       danger: true,
       onConfirm: async () => {
@@ -2264,7 +2403,10 @@ export default function PurchasingDashboard({
   };
 
   /* --------------------------------------- master publikasi kategori/rekening */
-  // Dashboard menyimpan kategori sebagai nama, sedangkan API memakai id numerik.
+  const catNameOf = (c) => (typeof c === 'object' && c !== null ? String(c.name || '').trim() : String(c || '').trim());
+  const catIdOf = (c) => (typeof c === 'object' && c !== null ? (c.id ?? c.backendId ?? null) : null);
+
+  // Dashboard mendukung objek kategori { id, name } dan fallback string.
   const categoryIdByName = async (name) => {
     try {
       const res = await api.management.categories();
@@ -2282,59 +2424,112 @@ export default function PurchasingDashboard({
     e.preventDefault();
     const name = String(categoryModal.form.name || '').trim();
     if (!name) return toast('Nama kategori wajib diisi.', 'error');
-    const duplicate = categories.some(
-      (c) => c.toLowerCase() === name.toLowerCase() && (categoryModal.mode === 'create' || c !== categoryModal.id)
-    );
+
+    const editingId = categoryModal.mode === 'edit' ? categoryModal.id : null;
+    const oldName = categoryModal.oldName || (typeof editingId === 'string' ? editingId : '');
+
+    const duplicate = categories.some((c) => {
+      const cName = catNameOf(c);
+      const cId = catIdOf(c);
+      if (cName.toLowerCase() !== name.toLowerCase()) return false;
+      if (categoryModal.mode === 'create') return true;
+      if (cId != null && editingId != null && !Number.isNaN(Number(editingId))) {
+        return Number(cId) !== Number(editingId);
+      }
+      return cName.toLowerCase() !== oldName.toLowerCase();
+    });
     if (duplicate) return toast('Kategori tersebut sudah ada.', 'error');
 
     if (categoryModal.mode === 'edit') {
-      const oldName = categoryModal.id;
-      const targetId = await categoryIdByName(oldName);
+      const numericEditId = editingId != null && !Number.isNaN(Number(editingId)) ? Number(editingId) : null;
+      const targetId = numericEditId ?? (await categoryIdByName(oldName));
       if (!targetId) return notOnServer(`Kategori ${oldName}`);
+      let updateRes;
       try {
-        await api.management.updateCategory(targetId, { name });
+        updateRes = await api.management.updateCategory(targetId, { name });
       } catch (err) {
         return serverFail(err, `Menyimpan kategori ${name}`);
       }
-      commitCategories((prev) => prev.map((c) => (c === oldName ? name : c)));
-      commitProducts((prev) => prev.map((p) => (p.category === oldName ? { ...p, category: name } : p)));
-      toast(`Kategori diganti menjadi ${name}.`);
+      const updatedCat = mapCategory(updateRes?.data) || { id: targetId, backendId: targetId, name };
+      commitCategories((prev) =>
+        prev.map((c) => {
+          const cId = catIdOf(c);
+          const cName = catNameOf(c);
+          const matched =
+            (cId != null && Number(cId) === Number(targetId)) ||
+            (oldName && cName.toLowerCase() === oldName.toLowerCase());
+          return matched ? updatedCat : c;
+        })
+      );
+      commitProducts((prev) =>
+        prev.map((p) => {
+          const matched =
+            (p.category_id != null && Number(p.category_id) === Number(targetId)) ||
+            (oldName && String(p.category || '').trim().toLowerCase() === oldName.toLowerCase());
+          return matched ? { ...p, category: updatedCat.name, category_id: Number(targetId) } : p;
+        })
+      );
+      if (oldName && catalogCategory !== 'all' && catalogCategory.toLowerCase() === oldName.toLowerCase()) {
+        setCatalogCategory(updatedCat.name);
+      }
+      toast(`Kategori diganti menjadi ${updatedCat.name}.`);
     } else {
+      let createRes;
       try {
-        await api.management.createCategory({ name });
+        createRes = await api.management.createCategory({ name });
       } catch (err) {
         return serverFail(err, `Menambahkan kategori ${name}`);
       }
-      commitCategories((prev) => [...prev, name]);
-      toast(`Kategori ${name} ditambahkan.`);
+      const createdCat = mapCategory(createRes?.data) || { id: null, backendId: null, name };
+      commitCategories((prev) => [...prev, createdCat]);
+      toast(`Kategori ${createdCat.name} ditambahkan.`);
     }
     setCategoryModal(null);
   };
 
-  const deleteCategory = (name) => {
-    if (products.some((p) => p.category === name)) {
+  const deleteCategory = (catOrName) => {
+    const targetName = catNameOf(catOrName);
+    const knownId = catIdOf(catOrName);
+    const isUsed = products.some(
+      (p) =>
+        (knownId != null && p.category_id != null && Number(p.category_id) === Number(knownId)) ||
+        String(p.category || '').trim().toLowerCase() === targetName.toLowerCase()
+    );
+    if (isUsed) {
       return toast('Kategori masih dipakai produk. Pindahkan produk terlebih dahulu.', 'error');
     }
     setConfirmModal({
       title: 'Hapus kategori',
-      message: `Hapus kategori "${name}"? Kategori akan hilang dari filter toko.`,
+      message: `Hapus kategori "${targetName}"? Kategori akan hilang dari filter toko.`,
       confirmLabel: 'Hapus kategori',
       danger: true,
       onConfirm: async () => {
-        const targetId = await categoryIdByName(name);
+        const targetId = knownId ?? (await categoryIdByName(targetName));
         if (!targetId) {
           setConfirmModal(null);
-          return notOnServer(`Kategori ${name}`);
+          return notOnServer(`Kategori ${targetName}`);
         }
         try {
           await api.management.deleteCategory(targetId);
         } catch (err) {
           setConfirmModal(null);
-          return serverFail(err, `Menghapus kategori ${name}`);
+          return serverFail(err, `Menghapus kategori ${targetName}`);
         }
-        commitCategories((prev) => prev.filter((c) => c !== name));
+        commitCategories((prev) =>
+          prev.filter((c) => {
+            const cId = catIdOf(c);
+            const cName = catNameOf(c);
+            return !(
+              (cId != null && Number(cId) === Number(targetId)) ||
+              cName.toLowerCase() === targetName.toLowerCase()
+            );
+          })
+        );
+        if (catalogCategory !== 'all' && catalogCategory.toLowerCase() === targetName.toLowerCase()) {
+          setCatalogCategory('all');
+        }
         setConfirmModal(null);
-        toast(`Kategori ${name} dihapus.`, 'warning');
+        toast(`Kategori ${targetName} dihapus.`, 'warning');
       }
     });
   };
@@ -2430,7 +2625,28 @@ export default function PurchasingDashboard({
         const res = await api.management.updateBatch(targetId, payload);
         const updated = normalizeBatch(res?.data || { ...batchModal.batch, ...payload, id: targetId });
         commitBatches((prev) => prev.map((b) => (b.id === targetId ? updated : b)));
-        toast(`Batch PO "${cleanName}" berhasil diperbarui.`);
+        const nextProdStatus = updated.status === 'closed' ? 'closed' : 'open';
+        const nextCloseIso = updated.close_date ? String(updated.close_date).slice(0, 10) : close_date;
+        const nextCloseTime = close_time || '23:59';
+        commitProducts((prev) =>
+          prev.map((p) => {
+            const matchesBatch =
+              p.po_batch_id === targetId ||
+              (p.batch && batchModal.batch?.name && String(p.batch).trim().toLowerCase() === String(batchModal.batch.name).trim().toLowerCase());
+            if (!matchesBatch) return p;
+            return {
+              ...p,
+              batch: updated.name,
+              status: p.status === 'ready_stock' ? 'ready_stock' : nextProdStatus,
+              isClosedPO: nextProdStatus === 'closed',
+              is_closed: nextProdStatus === 'closed',
+              statusLabel: nextProdStatus === 'closed' ? 'PO Ditutup' : 'Open Pre-Order',
+              ...(nextCloseIso ? { closeDate: nextCloseIso, closeTime: nextCloseTime } : {}),
+              ...(updated.estimated_shipment ? { readyEstimate: updated.estimated_shipment, shipmentIso: updated.estimated_shipment } : {})
+            };
+          })
+        );
+        toast(`Batch PO "${cleanName}" dan produk terkait berhasil diperbarui.`);
         setBatchModal(null);
       } catch (err) {
         serverFail(err, `Memperbarui Batch PO ${cleanName}`);
@@ -2569,7 +2785,7 @@ export default function PurchasingDashboard({
   const deleteBank = (b) => {
     setConfirmModal({
       title: 'Hapus Rekening Bank',
-      message: `Hapus rekening "${b.bank} - ${b.accountNo}" (a/n ${b.holder})? Tindakan ini akan menghapus rekening dari database sistem.`,
+      message: `Hapus rekening "${b.bank} - ${b.accountNo}" (a/n ${b.holder})? Tindakan ini tidak dapat dibatalkan.`,
       confirmLabel: 'Hapus Rekening',
       danger: true,
       onConfirm: async () => {
@@ -2731,6 +2947,9 @@ export default function PurchasingDashboard({
         }
         commitCouriers((prev) => prev.filter((x) => x.id !== c.id));
         setConfirmModal(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('afathar:refresh-management'));
+        }
         toast(`Ekspedisi ${c.name} berhasil dihapus.`, 'warning');
       }
     });
@@ -2748,8 +2967,9 @@ export default function PurchasingDashboard({
       const current = mitra.find((m) => m.id === mitraModal.id);
       const targetId = dbId(current) || dbId(mitraModal.form) || dbId(mitraModal);
       if (!targetId) return notOnServer(`Mitra ${current?.name || f.name}`);
+      let updatedRes;
       try {
-        await api.management.updateUser(targetId, {
+        updatedRes = await api.management.updateUser(targetId, {
           nama: f.name.trim(),
           phone: f.phone,
           city: f.city,
@@ -2762,7 +2982,13 @@ export default function PurchasingDashboard({
       } catch (err) {
         return serverFail(err, `Memperbarui mitra ${f.name}`);
       }
-      commitMitra((prev) => prev.map((m) => (m.id === mitraModal.id ? { ...m, ...f, level: normalizeLevel(f.level) } : m)));
+      const syncedActive =
+        updatedRes?.data?.is_active !== undefined ? Boolean(updatedRes.data.is_active) : f.active !== false;
+      commitMitra((prev) =>
+        prev.map((m) =>
+          m.id === mitraModal.id ? { ...m, ...f, active: syncedActive, level: normalizeLevel(f.level) } : m
+        )
+      );
       toast(`Mitra ${f.name} diperbarui.`);
       setMitraModal(null);
       return;
@@ -2807,25 +3033,31 @@ export default function PurchasingDashboard({
       password: tempPassword,
       note: 'Kirimkan kredensial ini ke mitra. Password hanya ditampilkan sekali.'
     });
-    toast(`Akun mitra ${f.name} tersimpan di database.`);
+    toast(`Akun mitra ${f.name} berhasil disimpan.`);
   };
 
   const toggleMitra = async (m) => {
     const targetId = dbId(m);
     if (!targetId) return notOnServer(`Mitra ${m.name}`);
+    let updatedRes;
     try {
-      await api.management.updateUser(targetId, { is_active: !m.active });
+      updatedRes = await api.management.updateUser(targetId, { is_active: !m.active });
     } catch (err) {
       return serverFail(err, `Mengubah status mitra ${m.name}`);
     }
-    commitMitra((prev) => prev.map((x) => (x.id === m.id ? { ...x, active: !x.active } : x)));
-    toast(`${m.name} ${m.active ? 'dinonaktifkan' : 'di-ACC dan diaktifkan'}.`);
+    const syncedActive =
+      updatedRes?.data?.is_active !== undefined ? Boolean(updatedRes.data.is_active) : !m.active;
+    commitMitra((prev) => prev.map((x) => (x.id === m.id ? { ...x, active: syncedActive } : x)));
+    toast(`${m.name} ${syncedActive ? 'di-ACC dan diaktifkan' : 'dinonaktifkan'}.`);
   };
 
   const deleteMitra = (m) => {
+    if (me.role !== 'owner') {
+      return toast('Hanya Owner yang dapat menghapus akun.', 'error');
+    }
     setConfirmModal({
       title: 'Hapus Akun Mitra',
-      message: `Hapus mitra "${m.name}"? Akses login dan data akun akan dihapus dari sistem dan database.`,
+      message: `Hapus mitra "${m.name}"? Akses login dan data akun akan dihapus.`,
       confirmLabel: 'Hapus Mitra',
       danger: true,
       onConfirm: async () => {
@@ -2913,7 +3145,7 @@ export default function PurchasingDashboard({
       password: tempPassword,
       note: `Peran: ${roleLabel(f.role)}. Password hanya ditampilkan sekali.`
     });
-    toast(`Akun tim ${f.name} tersimpan di database.`);
+    toast(`Akun tim ${f.name} berhasil disimpan.`);
   };
 
   const toggleTeam = async (u) => {
@@ -2937,7 +3169,7 @@ export default function PurchasingDashboard({
     if (u.id === me.id || u.email === me.email) return toast('Tidak dapat menghapus akun sendiri yang sedang aktif.', 'error');
     setConfirmModal({
       title: 'Hapus Akun Tim Admin',
-      message: `Hapus akun "${u.name}" (${roleLabel(u.role)})? Akses pengguna akan dicabut dari sistem dan database.`,
+      message: `Hapus akun "${u.name}" (${roleLabel(u.role)})? Akses pengguna akan dicabut.`,
       confirmLabel: 'Hapus Akun',
       danger: true,
       onConfirm: async () => {
@@ -3011,7 +3243,7 @@ export default function PurchasingDashboard({
         } catch (err) {
           return serverFail(err, 'Mengunggah bukti transfer');
         }
-        if (!proofPath) return toast('Bukti transfer tidak tersimpan di server.', 'error');
+        if (!proofPath) return toast('Bukti transfer gagal diunggah.', 'error');
       }
 
       if (f.kind === 'Deposit') {
@@ -3160,7 +3392,7 @@ export default function PurchasingDashboard({
       return serverFail(err, 'Menyimpan pengaturan toko');
     }
     commitSettings((prev) => ({ ...prev, ...(saved?.data || {}), ...settingsForm }));
-    toast('Pengaturan purchasing tersimpan di database.');
+    toast('Pengaturan purchasing berhasil disimpan.');
   };
 
   const exportProducts = () => {
@@ -3189,7 +3421,8 @@ export default function PurchasingDashboard({
   const blankProduct = {
     title: '',
     brand: brands[0]?.name || '',
-    category: categories[0] || '',
+    category: catNameOf(categories[0]) || '',
+    category_id: catIdOf(categories[0]) ?? undefined,
     openDate: todayISO(),
     closeDate: defaultCloseDate,
     closeTime: '23:59',
@@ -3263,8 +3496,8 @@ export default function PurchasingDashboard({
         title: p.title,
         brand: p.brand,
         brand_id: p.brand_id || undefined,
-        category: p.category,
-        category_id: p.category_id || undefined,
+        category: p.category || '',
+        category_id: p.category_id ?? undefined,
         batch: p.batch || '',
         po_batch_id: p.po_batch_id || undefined,
         series: p.rawSeries !== undefined ? p.rawSeries : (p.series || ''),
@@ -3392,17 +3625,26 @@ export default function PurchasingDashboard({
   const productFiltered = productSummary.filter((p) => rekapBrand === 'all' || isBrandMatch(p.brand, rekapBrand));
 
   const catalogCategories = useMemo(() => {
-    const set = new Set();
-    products.forEach((p) => {
-      if (p.category) set.add(p.category);
+    const map = new Map();
+    (categories || []).forEach((c) => {
+      const name = catNameOf(c);
+      if (name && !map.has(name.toLowerCase())) {
+        map.set(name.toLowerCase(), name);
+      }
     });
-    return Array.from(set).sort();
-  }, [products]);
+    products.forEach((p) => {
+      const name = String(p.category || '').trim();
+      if (name && !map.has(name.toLowerCase())) {
+        map.set(name.toLowerCase(), name);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [categories, products]);
 
   const catalogCounts = useMemo(() => {
     const list = productSummary.filter((p) => {
       if (catalogBrand !== 'all' && !isBrandMatch(p.brand, catalogBrand)) return false;
-      if (catalogCategory !== 'all' && p.category !== catalogCategory) return false;
+      if (catalogCategory !== 'all' && String(p.category || '').trim().toLowerCase() !== String(catalogCategory).trim().toLowerCase()) return false;
       return true;
     });
     return list.reduce(
@@ -3426,7 +3668,7 @@ export default function PurchasingDashboard({
       .filter((p) => {
         const isClosed = p.status === 'closed' || p.status === 'closed_po' || p.isClosedPO === true;
         if (catalogBrand !== 'all' && !isBrandMatch(p.brand, catalogBrand)) return false;
-        if (catalogCategory !== 'all' && p.category !== catalogCategory) return false;
+        if (catalogCategory !== 'all' && String(p.category || '').trim().toLowerCase() !== String(catalogCategory).trim().toLowerCase()) return false;
         if (catalogStatus === 'open' && isClosed) return false;
         if (catalogStatus === 'closed' && !isClosed) return false;
         if (catalogStatus === 'closing' && (isClosed || diffDays(p.closeDate, todayISO()) > 0)) return false;
@@ -3487,6 +3729,7 @@ export default function PurchasingDashboard({
         onLogout={onLogout}
         onNavigateStore={onNavigateStore}
         notifications={notifications}
+        onMarkAllNotifRead={onMarkAllNotificationsRead}
       >
         {/* ============================= DASHBOARD ============================= */}
         {activeMenu === 'dashboard' && (
@@ -3837,7 +4080,7 @@ export default function PurchasingDashboard({
             </div>
             <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Omzet s/d tutup PO</p>
-              <p className="text-sm font-bold text-gray-900 mt-0.5">{rp(productOrderStats.inOmzet)}</p>
+              <p className="text-sm font-bold text-gray-900 mt-0.5 whitespace-nowrap tabular-nums">{rp(productOrderStats.inOmzet)}</p>
             </div>
           </div>
 
@@ -3864,7 +4107,7 @@ export default function PurchasingDashboard({
                     <th className={TH}>Varian</th>
                     <th className={`${TH} text-right`}>Qty</th>
                     <th className={`${TH} text-right`}>Subtotal</th>
-                    <th className={TH}>Periode</th>
+                    <th className={`${TH} text-center`}>Periode</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
@@ -3877,9 +4120,9 @@ export default function PurchasingDashboard({
                         <span className="block text-[10px] text-gray-400">{o.level}</span>
                       </td>
                       <td className={TD}>{o.variant}</td>
-                      <td className={`${TD} text-right`}>{o.qty} pcs</td>
-                      <td className={`${TD} text-right`}>{rp(o.subtotal)}</td>
-                      <td className={TD}>
+                      <td className={`${TD} text-right tabular-nums whitespace-nowrap`}>{o.qty} pcs</td>
+                      <td className={`${TD} text-right whitespace-nowrap tabular-nums`}>{rp(o.subtotal)}</td>
+                      <td className={`${TD} text-center`}>
                         <Badge tone={o.inPeriod ? 'emerald' : 'amber'}>
                           {o.inPeriod ? 'Dalam PO' : 'Setelah tutup'}
                         </Badge>
@@ -3960,6 +4203,32 @@ export default function PurchasingDashboard({
                       </Button>
                     </>
                   )}
+                  {detailOrder.marketingStatus === MKT.ACC &&
+                    effectiveProd(detailOrder) !== PROD.READY &&
+                    !['kirim', 'dikirim', 'selesai', 'ditolak'].includes(orderStage(detailOrder)) && (
+                      <>
+                        {effectiveProd(detailOrder) === PROD.QUEUE && (
+                          <Button
+                            variant="outline"
+                            onClick={() => {
+                              setProduction(detailOrder, PROD.RUN);
+                              setDetailInvoice(null);
+                            }}
+                          >
+                            Mulai Produksi
+                          </Button>
+                        )}
+                        <Button
+                          variant="soft"
+                          onClick={() => {
+                            setProduction(detailOrder, PROD.READY);
+                            setDetailInvoice(null);
+                          }}
+                        >
+                          Set Ready
+                        </Button>
+                      </>
+                    )}
                   {detailOrder.marketingStatus === MKT.ACC &&
                     !['selesai', 'ditolak'].includes(orderStage(detailOrder)) && (
                       <Button
@@ -4071,7 +4340,7 @@ export default function PurchasingDashboard({
                         <th className={`${TH} text-right`}>Kuota</th>
                         <th className={`${TH} text-right`}>Terpakai</th>
                         <th className={`${TH} text-right`}>Sisa</th>
-                        <th className={`${TH} text-right`}>Aksi</th>
+                        <th className={`${TH} text-center`}>Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
@@ -4084,39 +4353,39 @@ export default function PurchasingDashboard({
                               <p className="text-[10px] text-gray-400">{v.model}</p>
                             </td>
                             <td className={TD}>{v.size}</td>
-                            <td className={`${TD} text-right`}>
+                            <td className={`${TD} text-right tabular-nums`}>
                               <input
                                 type="number"
                                 min="0"
                                 value={v.price ?? ''}
                                 placeholder="Harga"
                                 onChange={(e) => updateVariantField(product.id, v.id, 'price', e.target.value)}
-                                className="w-24 ml-auto h-8 rounded-md border border-gray-200 px-2 text-[11px] text-right focus:outline-none focus:ring-2 focus:ring-rose-200"
+                                className="w-24 ml-auto h-8 rounded-md border border-gray-200 px-2 text-[11px] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-200"
                               />
                             </td>
-                            <td className={`${TD} text-right`}>
+                            <td className={`${TD} text-right tabular-nums`}>
                               <input
                                 type="number"
                                 min="0"
                                 value={v.addon ?? ''}
                                 placeholder="0"
                                 onChange={(e) => updateVariantField(product.id, v.id, 'addon', e.target.value)}
-                                className="w-20 ml-auto h-8 rounded-md border border-gray-200 px-2 text-[11px] text-right focus:outline-none focus:ring-2 focus:ring-rose-200"
+                                className="w-20 ml-auto h-8 rounded-md border border-gray-200 px-2 text-[11px] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-200"
                               />
                             </td>
-                            <td className={`${TD} text-right`}>
+                            <td className={`${TD} text-right tabular-nums`}>
                               <input
                                 type="number"
                                 min="0"
                                 value={v.quota ?? ''}
                                 placeholder="0"
                                 onChange={(e) => updateVariantField(product.id, v.id, 'quota', e.target.value)}
-                                className="w-16 ml-auto h-8 rounded-md border border-gray-200 px-2 text-[11px] text-right focus:outline-none focus:ring-2 focus:ring-rose-200"
+                                className="w-16 ml-auto h-8 rounded-md border border-gray-200 px-2 text-[11px] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-200"
                               />
                             </td>
-                            <td className={`${TD} text-right`}>{v.used}</td>
-                            <td className={`${TD} text-right font-semibold`}>{Math.max(0, left)}</td>
-                            <td className={`${TD} text-right`}>
+                            <td className={`${TD} text-right tabular-nums`}>{v.used}</td>
+                            <td className={`${TD} text-right font-semibold tabular-nums`}>{Math.max(0, left)}</td>
+                            <td className={`${TD} text-center`}>
                               <button
                                 type="button"
                                 disabled={num(v.used) > 0}
@@ -4928,21 +5197,21 @@ export default function PurchasingDashboard({
           <div className="grid grid-cols-2 gap-2">
             <div className="bg-white rounded-lg border border-gray-200 p-3">
               <p className="text-[10px] font-semibold uppercase text-gray-400">Total Invoice</p>
-              <p className="text-lg font-bold text-gray-900 mt-1">{mitraDetail.invoiceCount}</p>
+              <p className="text-lg font-bold text-gray-900 mt-1 tabular-nums">{mitraDetail.invoiceCount}</p>
             </div>
             <div className="bg-white rounded-lg border border-gray-200 p-3">
               <p className="text-[10px] font-semibold uppercase text-gray-400">Omzet</p>
-              <p className="text-lg font-bold text-gray-900 mt-1">{rp(mitraDetail.omzet)}</p>
+              <p className="text-lg font-bold text-gray-900 mt-1 whitespace-nowrap tabular-nums">{rp(mitraDetail.omzet)}</p>
             </div>
             <div className="bg-white rounded-lg border border-gray-200 p-3">
               <p className="text-[10px] font-semibold uppercase text-gray-400">Piutang</p>
-              <p className={`text-lg font-bold mt-1 ${mitraDetail.outstanding > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+              <p className={`text-lg font-bold mt-1 whitespace-nowrap tabular-nums ${mitraDetail.outstanding > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
                 {rp(mitraDetail.outstanding)}
               </p>
             </div>
             <div className="bg-white rounded-lg border border-gray-200 p-3">
               <p className="text-[10px] font-semibold uppercase text-gray-400">Deposit</p>
-              <p className="text-lg font-bold text-gray-900 mt-1">{rp(mitraDetail.deposit)}</p>
+              <p className="text-lg font-bold text-gray-900 mt-1 whitespace-nowrap tabular-nums">{rp(mitraDetail.deposit)}</p>
             </div>
           </div>
 
@@ -5032,7 +5301,7 @@ export default function PurchasingDashboard({
             <div className="grid sm:grid-cols-2 gap-2">
               <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
                 <p className="text-[10px] font-bold uppercase text-gray-400">Nominal Pengajuan</p>
-                <p className="text-base font-bold text-gray-900 mt-1">{rp(prDetail.amount)}</p>
+                <p className="text-base font-bold text-gray-900 mt-1 whitespace-nowrap tabular-nums">{rp(prDetail.amount)}</p>
               </div>
               <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
                 <p className="text-[10px] font-bold uppercase text-gray-400">Status</p>

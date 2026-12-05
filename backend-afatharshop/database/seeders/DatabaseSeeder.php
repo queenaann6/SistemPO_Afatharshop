@@ -849,12 +849,12 @@ class DatabaseSeeder extends Seeder
     private function seedSettings(): void
     {
         $settings = [
-            'shopName' => 'Afathar Shop',
-            'senderName' => 'Owner Afathar Shop',
+            'shopName' => 'Afatharshop',
+            'senderName' => 'Owner Afatharshop',
             'dpPct' => '25',
             'pelunasanDueDays' => '30',
             'ongkirDueDays' => '3',
-            'waFooter' => 'Transfer hanya ke rekening resmi Afathar Shop.',
+            'waFooter' => 'Transfer hanya ke rekening resmi Afatharshop.',
             'instagram' => '@afatharshop',
         ];
 

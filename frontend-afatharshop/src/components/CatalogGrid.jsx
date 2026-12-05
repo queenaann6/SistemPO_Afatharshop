@@ -15,7 +15,7 @@ export default function CatalogGrid({
   wishlistProductIds = [],
   onToggleWishlist
 }) {
-  const brandName = selectedBrand !== 'all' ? (products[0]?.brand || 'Brand Pilihan') : 'Afathar Shop';
+  const brandName = selectedBrand !== 'all' ? (products[0]?.brand || 'Brand Pilihan') : 'Afatharshop';
 
   const filteredProducts = products.filter((p) => {
     if (statusFilter === 'all') return true;
@@ -116,6 +116,7 @@ export default function CatalogGrid({
             <button
               onClick={() => {
                 setStatusFilter('all');
+                if (onSelectCategory) onSelectCategory('');
               }}
               className="mt-3 text-xs font-semibold text-[#6B1416] underline cursor-pointer"
             >

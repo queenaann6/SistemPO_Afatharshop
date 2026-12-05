@@ -10,6 +10,8 @@ import {
   TH,
   TableWrap,
   fmtDate,
+  isPaid,
+  num,
   rp,
   sumBy
 } from '../poCore';
@@ -73,9 +75,9 @@ export default function OwnerReceivablesTab({
               <th className={TH}>Invoice</th>
               <th className={TH}>Mitra</th>
               <th className={TH}>Jatuh Tempo</th>
-              <th className={TH}>Keterlambatan</th>
+              <th className={`${TH} text-center`}>Keterlambatan</th>
               <th className={`${TH} text-right`}>Sisa Tagihan</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -85,7 +87,7 @@ export default function OwnerReceivablesTab({
                   <button
                     type="button"
                     onClick={() => setDetailInvoice(o)}
-                    className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                   >
                     {o.invoice}
                   </button>
@@ -101,16 +103,16 @@ export default function OwnerReceivablesTab({
                   <p className="font-medium text-gray-800">{fmtDate(o.due)}</p>
                   <p className="text-[10px] text-gray-400">{o.brand}</p>
                 </td>
-                <td className={TD}>
+                <td className={`${TD} text-center`}>
                   {o.late > 0 ? (
                     <Badge tone="red">Terlambat {o.late} hari</Badge>
                   ) : (
                     <Badge tone="emerald">Belum jatuh tempo</Badge>
                   )}
                 </td>
-                <td className={`${TD} text-right font-bold text-rose-600`}>{rp(o.outstanding)}</td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5">
+                <td className={`${TD} text-right font-bold text-rose-600 whitespace-nowrap tabular-nums`}>{rp(o.outstanding)}</td>
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5">
                     <Button size="xs" variant="outline" onClick={() => setDetailInvoice(o)}>
                       Detail
                     </Button>
@@ -118,7 +120,17 @@ export default function OwnerReceivablesTab({
                       size="xs"
                       variant="ghost"
                       icon="chat"
-                      onClick={() => openWA(o, 'pelunasan')}
+                      onClick={() => {
+                        const hasDp2 = Boolean(o.hasDp2) || num(o.dp2Nominal) > 0;
+                        const waKind = !isPaid(o.dpStatus)
+                          ? 'dp'
+                          : (hasDp2 && !isPaid(o.dp2Status)) || !isPaid(o.pelunasanStatus)
+                          ? 'pelunasan'
+                          : num(o.ongkir) > 0 && !isPaid(o.ongkirStatus)
+                          ? 'ongkir_tagihan'
+                          : 'ringkasan';
+                        openWA(o, waKind);
+                      }}
                     >
                       Ingatkan
                     </Button>

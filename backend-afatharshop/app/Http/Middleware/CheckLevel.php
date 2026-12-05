@@ -25,6 +25,14 @@ class CheckLevel
             ], 401);
         }
 
+        if (isset($user->is_active) && !$user->is_active) {
+            return response()->json([
+                'success' => false,
+                'code'    => 'ACCOUNT_INACTIVE',
+                'message' => 'Akun Anda sedang dinonaktifkan. Silakan hubungi Admin atau Owner.',
+            ], 403);
+        }
+
         $userRole = strtolower($user->role);
         $userLevel = strtolower($user->level);
         $allowedLevels = array_map('strtolower', $levels);

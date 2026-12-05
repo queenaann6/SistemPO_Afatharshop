@@ -158,7 +158,7 @@ export default function MitraProfileTab({
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 3000);
     } catch (err) {
-      setErrorMessage(err?.message || 'Gagal menyimpan profil ke server.');
+      setErrorMessage(err?.message || 'Gagal menyimpan perubahan profil.');
     } finally {
       setIsSaving(false);
     }

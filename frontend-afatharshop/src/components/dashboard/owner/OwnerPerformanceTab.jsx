@@ -66,7 +66,7 @@ export default function OwnerPerformanceTab({
           <thead className="bg-gray-50 border-b border-gray-100">
             <tr>
               <th className={TH}>Nama</th>
-              <th className={TH}>Peran</th>
+              <th className={`${TH} text-center`}>Peran</th>
               <th className={`${TH} text-right`}>ACC Pesanan</th>
               <th className={`${TH} text-right`}>Verif DP</th>
               <th className={`${TH} text-right`}>Verif Lunas</th>
@@ -86,18 +86,18 @@ export default function OwnerPerformanceTab({
                     <p className="font-semibold text-gray-900">{u.name}</p>
                     <p className="text-[10px] text-gray-400">{u.email}</p>
                   </td>
-                  <td className={TD}>
+                  <td className={`${TD} text-center`}>
                     <Badge tone={roleTone[u.role] || 'gray'}>{roleLabel(u.role)}</Badge>
                   </td>
-                  <td className={`${TD} text-right`}>{u.marketingAcc}</td>
-                  <td className={`${TD} text-right`}>{u.dpAcc}</td>
-                  <td className={`${TD} text-right`}>{u.pelunasanAcc}</td>
-                  <td className={`${TD} text-right`}>{u.ongkirAcc}</td>
-                  <td className={`${TD} text-right`}>{u.ordersCreated}</td>
-                  <td className={`${TD} text-right`}>
+                  <td className={`${TD} text-right tabular-nums`}>{u.marketingAcc}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{u.dpAcc}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{u.pelunasanAcc}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{u.ongkirAcc}</td>
+                  <td className={`${TD} text-right tabular-nums`}>{u.ordersCreated}</td>
+                  <td className={`${TD} text-right tabular-nums`}>
                     {u.prCreated + u.prReviewed + u.prApproved}
                   </td>
-                  <td className={`${TD} text-right`}>
+                  <td className={`${TD} text-right tabular-nums`}>
                     <Badge tone="violet">{u.actions}</Badge>
                   </td>
                 </tr>

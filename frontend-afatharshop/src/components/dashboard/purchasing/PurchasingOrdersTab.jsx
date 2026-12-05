@@ -13,6 +13,7 @@ import {
   SearchBox,
   Select,
   StageTabs,
+  effectiveProd,
   orderStage
 } from '../poCore';
 
@@ -122,17 +123,29 @@ export default function PurchasingOrdersTab({
                     Buka lagi
                   </Button>
                 )}
-                {o.marketingStatus !== MKT.TOLAK && st === 'produksi' && (
-                  <Button
-                    size="xs"
-                    variant="soft"
-                    onClick={() =>
-                      setProduction(o, o.productionStatus === PROD.QUEUE ? PROD.RUN : PROD.READY)
-                    }
-                  >
-                    {o.productionStatus === PROD.QUEUE ? 'Mulai Produksi' : 'Set Ready'}
-                  </Button>
-                )}
+                {!o.deletedAt &&
+                  o.marketingStatus === MKT.ACC &&
+                  effectiveProd(o) !== PROD.READY &&
+                  !['kirim', 'dikirim', 'selesai', 'ditolak'].includes(st) && (
+                    <>
+                      {effectiveProd(o) === PROD.QUEUE && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => setProduction(o, PROD.RUN)}
+                        >
+                          Mulai Produksi
+                        </Button>
+                      )}
+                      <Button
+                        size="xs"
+                        variant="soft"
+                        onClick={() => setProduction(o, PROD.READY)}
+                      >
+                        Set Ready
+                      </Button>
+                    </>
+                  )}
                 {st === 'alamat' && (
                   <Button size="xs" variant="outline" icon="chat" onClick={() => openWA(o, 'ready')}>
                     Notif Ready

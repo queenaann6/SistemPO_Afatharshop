@@ -168,15 +168,15 @@ export default function ProfileModal({
 
           {/* Billing & Saldo Quick Bar */}
           <div className="grid grid-cols-2 gap-3">
-            <div className="bg-stone-50 rounded-xl p-3 border border-stone-200 text-center">
+            <div className="bg-stone-50 rounded-xl p-3 border border-stone-200 text-center min-w-0">
               <p className="text-[11px] text-stone-500 font-medium">Saldo / Poin</p>
-              <p className="text-base font-bold text-emerald-600 mt-0.5">
+              <p className="text-base font-bold text-emerald-600 mt-0.5 whitespace-nowrap tabular-nums">
                 {currentUser?.balance || 'Rp 0'}
               </p>
             </div>
-            <div className="bg-rose-50/80 rounded-xl p-3 border border-rose-100 text-center">
+            <div className="bg-rose-50/80 rounded-xl p-3 border border-rose-100 text-center min-w-0">
               <p className="text-[11px] text-rose-500 font-medium">Total Tagihan PO</p>
-              <p className="text-base font-bold text-rose-700 mt-0.5">
+              <p className="text-base font-bold text-rose-700 mt-0.5 whitespace-nowrap tabular-nums">
                 {currentUser?.totalBill || 'Rp 0'}
               </p>
             </div>

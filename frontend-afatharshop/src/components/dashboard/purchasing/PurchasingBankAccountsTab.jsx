@@ -94,7 +94,7 @@ export default function PurchasingBankAccountsTab({
               <th className={TH}>Atas Nama</th>
               <th className={TH}>{bankTab === 'pengajuan' ? 'Brand / Peruntukan Vendor' : 'Label / Kegunaan'}</th>
               <th className={`${TH} text-center`}>Status</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -152,8 +152,8 @@ export default function PurchasingBankAccountsTab({
                         <span className="text-[11px] text-gray-600 font-medium">{inlineBankForm.active ? 'Aktif' : 'Nonaktif'}</span>
                       </label>
                     </td>
-                    <td className={`${TD} text-right`}>
-                      <div className="inline-flex items-center gap-1">
+                    <td className={`${TD} text-center`}>
+                      <div className="inline-flex items-center justify-center gap-1">
                         <Button size="xs" variant="primary" onClick={() => saveInlineEditBank(b)}>
                           Simpan
                         </Button>
@@ -197,8 +197,8 @@ export default function PurchasingBankAccountsTab({
                       {b.active ? 'Aktif' : 'Nonaktif'}
                     </Badge>
                   </td>
-                  <td className={`${TD} text-right`}>
-                    <div className="inline-flex items-center gap-1">
+                  <td className={`${TD} text-center`}>
+                    <div className="inline-flex items-center justify-center gap-1">
                       <Button size="xs" variant="outline" onClick={() => startInlineEditBank(b)}>
                         Ubah
                       </Button>

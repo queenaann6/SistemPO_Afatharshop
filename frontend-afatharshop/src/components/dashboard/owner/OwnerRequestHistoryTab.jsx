@@ -88,9 +88,9 @@ export default function OwnerRequestHistoryTab({
               <th className={TH}>Kode</th>
               <th className={TH}>Tujuan</th>
               <th className={`${TH} text-right`}>Nominal</th>
-              <th className={TH}>Status</th>
-              <th className={TH}>Alur Persetujuan</th>
-              <th className={`${TH} text-right`}>Aksi</th>
+              <th className={`${TH} text-center`}>Status</th>
+              <th className={`${TH} text-center`}>Alur Persetujuan</th>
+              <th className={`${TH} text-center`}>Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -100,7 +100,7 @@ export default function OwnerRequestHistoryTab({
                   <button
                     type="button"
                     onClick={() => setPrDetailId(r.id)}
-                    className="font-bold text-sky-700 hover:underline cursor-pointer"
+                    className="font-bold text-sky-700 hover:underline cursor-pointer text-left"
                   >
                     {r.code}
                   </button>
@@ -112,12 +112,12 @@ export default function OwnerRequestHistoryTab({
                     {r.createdBy} · {r.bank}
                   </p>
                 </td>
-                <td className={`${TD} text-right font-bold text-gray-900`}>{rp(r.amount)}</td>
-                <td className={TD}>
+                <td className={`${TD} text-right font-bold text-gray-900 whitespace-nowrap tabular-nums`}>{rp(r.amount)}</td>
+                <td className={`${TD} text-center`}>
                   <Badge tone={preqTone(r.status)}>{r.status}</Badge>
                 </td>
-                <td className={TD}>
-                  <div className="flex items-center gap-1 text-[10px] text-gray-500">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1 text-[10px] text-gray-500">
                     <span
                       className={`w-4 h-4 rounded-full flex items-center justify-center ${
                         r.createdAt ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100'
@@ -156,8 +156,8 @@ export default function OwnerRequestHistoryTab({
                     </span>
                   </div>
                 </td>
-                <td className={`${TD} text-right`}>
-                  <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                <td className={`${TD} text-center`}>
+                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
                     <Button size="xs" variant="outline" onClick={() => setPrDetailId(r.id)}>
                       Detail
                     </Button>

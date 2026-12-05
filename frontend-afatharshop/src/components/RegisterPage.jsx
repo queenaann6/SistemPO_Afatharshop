@@ -98,7 +98,7 @@ export default function RegisterPage({
     } catch (error) {
       setErrorMsg(
         error?.status === 0
-          ? 'Server tidak dapat dihubungi. Pastikan backend Laravel berjalan agar pendaftaran dapat diproses.'
+          ? 'Tidak dapat terhubung ke sistem. Periksa koneksi internet Anda agar pendaftaran dapat diproses.'
           : error?.message || 'Pendaftaran gagal. Periksa kembali data yang Anda masukkan.'
       );
     } finally {

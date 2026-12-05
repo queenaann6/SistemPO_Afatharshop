@@ -59,7 +59,7 @@ export default function MitraPasswordTab() {
       {success && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-4 py-3 rounded-2xl flex items-center gap-2.5">
           <CheckIcon className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>Password berhasil diperbarui di database! Gunakan password baru untuk login berikutnya.</span>
+          <span>Password berhasil diperbarui! Gunakan password baru untuk login berikutnya.</span>
         </div>
       )}
 
@@ -139,7 +139,7 @@ export default function MitraPasswordTab() {
             className="bg-[#6B1416] hover:bg-[#520C0E] text-white font-bold px-6 py-2.5 rounded-xl transition cursor-pointer shadow-xs flex items-center gap-2 disabled:opacity-50"
           >
             <KeyIcon className="w-4 h-4" />
-            <span>{isSubmitting ? 'Menyimpan ke Server...' : 'Simpan Password Baru'}</span>
+            <span>{isSubmitting ? 'Menyimpan...' : 'Simpan Password Baru'}</span>
           </button>
         </div>
       </form>

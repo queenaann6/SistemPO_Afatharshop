@@ -76,7 +76,7 @@ export default function AccountSettingsPanel({
       }
 
       if (!finalUrl) {
-        throw new Error('Gagal mendapatkan tautan foto dari respon server.');
+        throw new Error('Gagal memproses tautan foto yang diunggah.');
       }
 
       // Update backend profile with new avatar URL
@@ -90,7 +90,7 @@ export default function AccountSettingsPanel({
         await onUpdateUser({ avatar: finalUrl });
       }
 
-      setProfileSuccess('Foto profil berhasil diunggah dan disimpan ke database!');
+      setProfileSuccess('Foto profil berhasil diperbarui!');
       toast && toast('Foto profil berhasil diperbarui.', 'success');
     } catch (err) {
       setProfileError(err?.message || 'Gagal mengunggah foto profil.');
@@ -160,7 +160,7 @@ export default function AccountSettingsPanel({
         });
       }
 
-      setProfileSuccess('Informasi profil berhasil diperbarui di database.');
+      setProfileSuccess('Informasi profil berhasil diperbarui.');
       toast && toast('Profil berhasil disimpan.', 'success');
     } catch (err) {
       setProfileError(err?.message || 'Gagal memperbarui profil akun.');
@@ -198,7 +198,7 @@ export default function AccountSettingsPanel({
       });
 
       setPasswordSuccess(
-        'Password berhasil diperbarui di server! Gunakan password baru saat login berikutnya.'
+        'Password berhasil diperbarui! Gunakan password baru saat login berikutnya.'
       );
       setOldPassword('');
       setNewPassword('');
@@ -230,7 +230,7 @@ export default function AccountSettingsPanel({
     <div className="space-y-6">
       <PageHead
         title="Pengaturan Akun & Keamanan"
-        desc="Kelola profil akun, unggah foto avatar, dan perbarui kata sandi Anda yang tersimpan di server."
+        desc="Kelola profil akun, unggah foto avatar, dan perbarui kata sandi Anda."
         badge={<Badge tone={badgeTone}>{roleLabelText}</Badge>}
       />
 
@@ -285,7 +285,7 @@ export default function AccountSettingsPanel({
                   <div>
                     <h4 className="text-xs font-bold text-gray-900">Foto Avatar Akun</h4>
                     <p className="text-[11px] text-gray-500 mt-0.5">
-                      Format didukung: JPG, PNG, WEBP (maks. 5 MB). Foto langsung disimpan ke backend.
+                      Format didukung: JPG, PNG, WEBP (maks. 5 MB).
                     </p>
                   </div>
 
@@ -363,7 +363,7 @@ export default function AccountSettingsPanel({
                     icon="check"
                     disabled={isSavingProfile}
                   >
-                    {isSavingProfile ? 'Menyimpan ke Server...' : 'Simpan Perubahan Profil'}
+                    {isSavingProfile ? 'Menyimpan...' : 'Simpan Perubahan Profil'}
                   </Button>
                 </div>
               </form>
@@ -383,7 +383,7 @@ export default function AccountSettingsPanel({
               </div>
 
               <p className="text-[11px] text-gray-500 leading-relaxed">
-                Untuk keamanan akun, gunakan password unik minimal 6 karakter. Password langsung dienkripsi aman di database server.
+                Untuk keamanan akun, gunakan password unik minimal 6 karakter. Password akan dienkripsi secara aman.
               </p>
 
               {passwordSuccess && (

@@ -105,7 +105,7 @@ export default function OwnerOverviewTab({
                       {r.code} <span className="font-normal text-gray-500">· {r.purpose}</span>
                     </p>
                     <p className="text-[10px] text-gray-400">
-                      {rp(r.amount)} · diajukan {r.createdBy} · {r.bank}
+                      <span className="whitespace-nowrap tabular-nums">{rp(r.amount)}</span> · diajukan {r.createdBy} · {r.bank}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -229,13 +229,13 @@ export default function OwnerOverviewTab({
               <div key={b.key} className="px-4 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-[11px] font-semibold text-gray-900">{b.key}</p>
-                  <p className="text-[11px] font-bold text-gray-900">{rp(b.nilai)}</p>
+                  <p className="text-[11px] font-bold text-gray-900 whitespace-nowrap tabular-nums">{rp(b.nilai)}</p>
                 </div>
                 <div className="flex items-center justify-between gap-2 mt-0.5">
                   <p className="text-[10px] text-gray-400">
                     {b.invoices} invoice · {b.qty} pcs
                   </p>
-                  <p className="text-[10px] text-rose-500">Piutang {rp(b.outstanding)}</p>
+                  <p className="text-[10px] text-rose-500 whitespace-nowrap tabular-nums">Piutang {rp(b.outstanding)}</p>
                 </div>
               </div>
             ))}
@@ -291,7 +291,7 @@ export default function OwnerOverviewTab({
                     Jatuh tempo {fmtDate(o.due)} {o.late > 0 ? `· terlambat ${o.late} hari` : ''}
                   </p>
                 </div>
-                <p className="text-[11px] font-bold text-rose-600 shrink-0">{rp(o.outstanding)}</p>
+                <p className="text-[11px] font-bold text-rose-600 shrink-0 whitespace-nowrap tabular-nums">{rp(o.outstanding)}</p>
               </div>
             ))}
             {agingRows.length === 0 && (
